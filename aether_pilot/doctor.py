@@ -15,6 +15,7 @@ from aether_pilot.browser_bridge import find_chromium_binary
 from aether_pilot.config import AetherConfig, ProviderName, default_config_path
 from aether_pilot.ocr import is_ocr_available
 from aether_pilot.tts import is_system_tts_available
+from aether_pilot.voice import is_microphone_available
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,8 @@ def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
             checks.append(CheckResult(f"Package: {pkg}", "WARN", f"Unavailable ({exc})"))
 
     # 6. Voice STT & Jarvis TTS
+    mic_ok, mic_detail = is_microphone_available()
+    checks.append(CheckResult("Microphone", "OK" if mic_ok else "INFO", mic_detail))
     try:
         import faster_whisper  # noqa: F401
 

@@ -212,7 +212,7 @@ class OnboardingWizard(QDialog):
         pref_layout = QVBoxLayout(pref_box)
 
         self.tts_checkbox = QCheckBox("Enable Jarvis Spoken Voice Replies (System TTS)")
-        self.tts_checkbox.setChecked(self._config.tts_backend == TTSBackend.SYSTEM)
+        self.tts_checkbox.setChecked(self._config.tts_backend != TTSBackend.OFF)
         pref_layout.addWidget(self.tts_checkbox)
 
         self.approval_checkbox = QCheckBox(

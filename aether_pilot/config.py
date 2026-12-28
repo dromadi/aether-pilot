@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from aether_pilot.audit_log import enforce_private_permissions
 
@@ -64,28 +64,27 @@ class MCPServerConfig(BaseModel):
 
 
 DEFAULT_MODELS: dict[ProviderName, str] = {
-    ProviderName.GEMINI: "gemini-2.5-flash",
-    ProviderName.OPENAI: "gpt-4o",
-    ProviderName.ANTHROPIC: "claude-sonnet-4-5",
+    ProviderName.GEMINI: "gemini-3.8-flash",
+    ProviderName.OPENAI: "gpt-6-luna",
+    ProviderName.ANTHROPIC: "claude-sonnet-5-6",
     ProviderName.OPENROUTER: "google/gemini-2.5-flash",
     ProviderName.OLLAMA: "qwen2.5vl:7b",
 }
 
 SUGGESTED_MODELS: dict[ProviderName, list[str]] = {
     ProviderName.GEMINI: [
-        "gemini-2.5-flash",
-        "gemini-2.5-pro",
-        "gemini-2.0-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
     ],
     ProviderName.OPENAI: [
-        "gpt-4o",
-        "gpt-4.1",
-        "gpt-4.1-mini",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
     ],
     ProviderName.ANTHROPIC: [
-        "claude-sonnet-4-5",
-        "claude-opus-4-1",
-        "claude-3-7-sonnet-latest",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
+        "claude-haiku-5-5",
     ],
     ProviderName.OPENROUTER: [
         "google/gemini-2.5-flash",
@@ -100,6 +99,17 @@ SUGGESTED_MODELS: dict[ProviderName, list[str]] = {
         "gemma3:12b",
         "llava:13b",
     ],
+}
+
+
+# Models already shut down by their vendor, mapped to a live one so saved configs keep working
+RETIRED_MODELS: dict[str, str] = {
+    "gemini-2.0-flash": "gemini-3.8-flash",
+    "gemini-2.5-flash": "gemini-3.8-flash",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "claude-sonnet-4-5": "claude-sonnet-5-6",
+    "claude-opus-4-1": "claude-opus-5-6",
+    "claude-3-7-sonnet-latest": "claude-sonnet-5-6",
 }
 
 
@@ -160,6 +170,8 @@ class AetherConfig(BaseModel):
     tts_backend: TTSBackend = TTSBackend.OFF
     whisper_model_size: str = "base"
     voice_language: str = "id"
+    live_model: str = "gemini-live-1"
+    live_headphones: bool = False  # keep listening while the agent talks (needs headphones)
     custom_instructions: str = ""
 
     def all_secrets(self) -> tuple[str, ...]:
@@ -239,8 +251,10 @@ class AetherConfig(BaseModel):
         if target.exists():
             enforce_private_permissions(target, is_dir=False)
             try:
-                data = json.loads(target.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+                data = json.loads(target.read_text(encoding="utf-8-sig"))
+            except (ValueError, OSError):
+                data = {}
+            if not isinstance(data, dict):
                 data = {}
 
         # Overlay environment variables if present
@@ -258,10 +272,15 @@ class AetherConfig(BaseModel):
             "AETHER_TTS_BACKEND": "tts_backend",
             "AETHER_CDP_PORT": "cdp_port",
         }
+        saved_provider = data.get("provider", ProviderName.GEMINI.value)
         for env_key, field_name in env_map.items():
             val = os.getenv(env_key)
             if val:
                 data[field_name] = val
+
+        # A saved model belongs to the saved provider; drop it if env switched provider
+        if data.get("provider", saved_provider) != saved_provider and not os.getenv("AETHER_MODEL"):
+            data.pop("model", None)
 
         # Ensure default model matches provider when provider overridden without model
         if "provider" in data and "model" not in data:
@@ -271,4 +290,18 @@ class AetherConfig(BaseModel):
             except ValueError:
                 pass
 
-        return cls.model_validate(data)
+        if data.get("model") in RETIRED_MODELS:
+            data["model"] = RETIRED_MODELS[data["model"]]
+
+        # One bad value (hand edit, older version) must not keep the app from starting
+        while True:
+            try:
+                return cls.model_validate(data)
+            except ValidationError as exc:
+                bad = {str(err["loc"][0]) for err in exc.errors() if err["loc"]} & data.keys()
+                if not bad:
+                    raise
+                if "provider" in bad:
+                    bad.add("model")  # it belongs to that provider
+                for name in bad:
+                    data.pop(name, None)

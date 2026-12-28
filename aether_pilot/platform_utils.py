@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from urllib.parse import urlparse
 
 
 def is_frozen_app() -> bool:
@@ -17,3 +18,8 @@ def windows_no_window_kwargs() -> dict[str, int]:
     if os.name == "nt":
         return {"creationflags": int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))}
     return {}
+
+
+def is_loopback_url(url: str) -> bool:
+    """True for a server on this machine, which must never be reached through a proxy."""
+    return urlparse(url).hostname in ("localhost", "127.0.0.1", "::1")

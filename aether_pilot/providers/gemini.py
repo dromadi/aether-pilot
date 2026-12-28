@@ -61,18 +61,24 @@ class GeminiProvider(BaseProvider):
                 }
             ],
             "generationConfig": {
-                "temperature": 0.15,
                 "responseMimeType": "application/json",
             },
         }
 
-        data = await self._post_json_with_retry(
+        data = await self._post_plan(
             url,
             params={"key": self.api_key},
             json_payload=payload,
+            brief={
+                "generationConfig": {
+                    **payload["generationConfig"],
+                    "thinkingConfig": {"thinkingLevel": "low"},
+                }
+            },
         )
         try:
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            parts = data["candidates"][0]["content"]["parts"]
+            text = "".join(p["text"] for p in parts if "text" in p and not p.get("thought"))
         except (KeyError, IndexError, TypeError) as exc:
             raise self._safe_error(f"Unexpected Gemini response shape: {data}") from exc
 

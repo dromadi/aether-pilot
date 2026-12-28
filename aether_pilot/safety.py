@@ -25,6 +25,7 @@ from aether_pilot.actions import (
     CallMCPAction,
     ClickAction,
     ClickElementAction,
+    ClipboardAction,
     DoubleClickAction,
     DragAction,
     HotkeyAction,
@@ -34,6 +35,7 @@ from aether_pilot.actions import (
     RunShellAction,
     TypeAction,
     TypeElementAction,
+    canonical_key,
 )
 from aether_pilot.browser_bridge import BrowserBridgeError, validate_browser_url
 
@@ -51,17 +53,18 @@ class SafetyVerdict:
 
 
 # Shell patterns that are unconditionally blocked (destructive OS/disk wipes & secret theft)
-_BLOCKED_SHELL_PATTERNS = [
+_DESTRUCTIVE_PATTERNS = [
     re.compile(
         r"\brm\b(?=.*(?:-[a-zA-Z]*r|--recursive))(?=.*(?:-[a-zA-Z]*f|--force)).*(?:\s/(?:\s|$|[a-z]+)|--no-preserve-root|\s~|\s\*)",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|dd\s+if=|format\s+[a-z]:|format-volume|cipher\s+/w|shutdown|reboot|poweroff|halt|init\s+[06])\b",
+        r"\b(?:(?:mkfs(?:\.[a-z0-9]+)?|wipefs|format-volume|cipher\s+/w|init\s+[06])\b"
+        r"|dd\s+(?:\w+=\S+\s+)*if=|format\s+[a-z]:(?=\s*(?:/|$)))",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:rd|rmdir)\s+/s\s+/q\s+[a-z]:\\",
+        r"\b(?:rd|rmdir)(?:\s+/[sq]){2}\s+[a-z]:(?:\\|\s|$)",
         re.IGNORECASE,
     ),
     re.compile(
@@ -69,6 +72,26 @@ _BLOCKED_SHELL_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(r":\(\)\s*\{\s*:\|:\s*&\s*\};:"),  # fork bomb
+]
+
+_POWER_WORDS = r"(?:shutdown|reboot|poweroff|halt)(?:\.exe)?"
+
+# `run_shell` commands: any mention of a power command is blocked
+_BLOCKED_SHELL_PATTERNS = [
+    *_DESTRUCTIVE_PATTERNS,
+    re.compile(rf"\b{_POWER_WORDS}\b", re.IGNORECASE),
+]
+
+# Typed text may be ordinary prose ("unit 3 shutdown schedule"), so power words are
+# blocked only where they read as a command: with a flag, or standing alone.
+_BLOCKED_TYPED_PATTERNS = [
+    *_DESTRUCTIVE_PATTERNS,
+    re.compile(rf"\b{_POWER_WORDS}\s+(?:--?[a-z]|/[a-z]\b|now\b|\+\d)", re.IGNORECASE),
+    re.compile(
+        rf"(?:^|[;&|\n]|\b(?:sudo|doas|systemctl|cmd(?:\.exe)?\s+/c|-c|-command)\s+[\"']?)"
+        rf"\s*{_POWER_WORDS}\s*(?:$|[;&|\n\"'])",
+        re.IGNORECASE,
+    ),
 ]
 
 # Shell patterns that require explicit human confirmation
@@ -96,13 +119,11 @@ _RISKY_UI_KEYWORDS = (
     "submit",
     "publish",
     "deploy",
-    "pay",
     "purchase",
     "checkout",
     "transfer",
     "confirm order",
     "place order",
-    "format",
     "factory reset",
     "hapus",
     "kirim",
@@ -111,6 +132,17 @@ _RISKY_UI_KEYWORDS = (
     "publikasikan",
 )
 
+# Short keywords matched as whole words so "Information" or "Payload" is not flagged
+_RISKY_UI_WORDS_RE = re.compile(r"\b(?:pay|format)\b", re.IGNORECASE)
+
+
+def _is_risky_label(label: str) -> bool:
+    lowered = label.lower()
+    return any(kw in lowered for kw in _RISKY_UI_KEYWORDS) or bool(
+        _RISKY_UI_WORDS_RE.search(lowered)
+    )
+
+
 # Mutating / sensitive MCP tool name prefixes or substrings requiring confirmation
 _RISKY_MCP_KEYWORDS = (
     "delete",
@@ -118,7 +150,11 @@ _RISKY_MCP_KEYWORDS = (
     "drop",
     "destroy",
     "write",
-    "overwrite",
+    "create",
+    "update",
+    "edit",
+    "move",
+    "rename",
     "exec",
     "shell",
     "run_command",
@@ -193,15 +229,19 @@ class SafetyPolicy:
                 return SafetyVerdict(RiskLevel.BLOCKED, str(exc))
             return SafetyVerdict(RiskLevel.SAFE)
 
-        # 3. Prevent typing destructive payloads in TypeAction, TypeElementAction, or BrowserTypeAction
-        if isinstance(action, (TypeAction, TypeElementAction, BrowserTypeAction)):
-            for pat in _BLOCKED_SHELL_PATTERNS:
+        # 3. Prevent typing or pasting destructive payloads
+        if isinstance(
+            action, (TypeAction, TypeElementAction, BrowserTypeAction, ClipboardAction)
+        ):
+            for pat in _BLOCKED_TYPED_PATTERNS:
                 if pat.search(action.text):
                     return SafetyVerdict(
                         RiskLevel.BLOCKED,
                         "Blocked typing destructive/restricted command text.",
                     )
-            if self.confirm_risky_actions and action.press_enter:
+            # A newline submits a line in a terminal exactly like press_enter does
+            submits = getattr(action, "press_enter", False) or "\n" in action.text
+            if self.confirm_risky_actions and submits:
                 for pat in _CONFIRM_SHELL_PATTERNS:
                     if pat.search(action.text):
                         return SafetyVerdict(
@@ -222,7 +262,9 @@ class SafetyPolicy:
         # Combine model label + real OS/Accessibility/DOM resolved label so spoofed labels fail closed
         claimed_label = getattr(action, "label", "") or ""
         effective_display = resolved_label or claimed_label
-        combined_label_lower = f"{claimed_label} {resolved_label}".lower().strip()
+        selector = getattr(action, "selector", "") or ""
+        combined_label_lower = f"{claimed_label} {resolved_label} {selector}".lower().strip()
+        effective_display = effective_display or selector
 
         # 5. Strict Click Approval Mode
         if self.click_approval_mode and isinstance(
@@ -262,17 +304,24 @@ class SafetyPolicy:
         ):
             # For TypeElement/BrowserType, only flag label if press_enter submits it
             check_label = not isinstance(action, (TypeElementAction, BrowserTypeAction)) or action.press_enter
-            if check_label and combined_label_lower:
-                for kw in _RISKY_UI_KEYWORDS:
-                    if kw in combined_label_lower:
-                        return SafetyVerdict(
-                            RiskLevel.CONFIRM,
-                            f"Potentially irreversible UI action: '{effective_display}'",
-                        )
+            if check_label and _is_risky_label(combined_label_lower):
+                return SafetyVerdict(
+                    RiskLevel.CONFIRM,
+                    f"Potentially irreversible UI action: '{effective_display}'",
+                )
+
+            # A click nobody can name (no model label, no OS/DOM label) fails closed
+            if not combined_label_lower and not isinstance(
+                action, (TypeElementAction, BrowserTypeAction)
+            ):
+                return SafetyVerdict(
+                    RiskLevel.CONFIRM,
+                    f"Unidentified click target: {self._fallback_target_desc(action)}",
+                )
 
         # 7. Risky keyboard shortcuts
         if isinstance(action, HotkeyAction):
-            normalized = frozenset(k.lower().strip() for k in action.keys)
+            normalized = frozenset(canonical_key(k) for k in action.keys)
             if normalized in _RISKY_HOTKEYS:
                 combo = "+".join(action.keys)
                 return SafetyVerdict(

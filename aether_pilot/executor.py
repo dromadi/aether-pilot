@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,7 +35,9 @@ from aether_pilot.actions import (
     ScrollAction,
     TypeAction,
     WaitAction,
+    canonical_key,
 )
+from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
 from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
@@ -56,7 +59,7 @@ _SENSITIVE_ENV_KEYS = {
 
 def normalize_key_for_platform(key: str) -> str:
     """Normalize cross-platform modifier names for pyautogui."""
-    k = key.lower().strip()
+    k = canonical_key(key)
     if sys.platform == "darwin":
         if k in ("cmd", "super", "meta", "win"):
             return "command"
@@ -67,6 +70,8 @@ def normalize_key_for_platform(key: str) -> str:
             return "ctrl"
         if k in ("super", "meta"):
             return "win"
+        if k == "option":
+            return "alt"
     return k
 
 
@@ -75,18 +80,27 @@ def primary_modifier_key() -> str:
 
 
 def copy_text_to_clipboard(text: str) -> bool:
-    """Copy Unicode text to the OS clipboard using Qt (if active) or native OS tools."""
-    try:
-        from PySide6.QtGui import QGuiApplication
+    """Copy Unicode text to the OS clipboard using native OS tools or Qt."""
+    if os.name == "nt":
+        try:
+            import pyperclip  # Win32 clipboard API; safe from any thread
 
-        app = QGuiApplication.instance()
-        if app is not None:
-            cb = QGuiApplication.clipboard()
-            if cb is not None:
-                cb.setText(text)
+            pyperclip.copy(text)
+            return True
+        except Exception:
+            pass
+
+    # QClipboard only works on the GUI thread; the agent executes actions on workers,
+    # where setText() fails silently and the old clipboard would be pasted instead.
+    if threading.current_thread() is threading.main_thread():
+        try:
+            from PySide6.QtGui import QGuiApplication
+
+            if QGuiApplication.instance() is not None:
+                QGuiApplication.clipboard().setText(text)
                 return True
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     cmds: list[list[str]] = []
     if sys.platform == "darwin":
@@ -102,12 +116,16 @@ def copy_text_to_clipboard(text: str) -> bool:
             ]
         )
 
+    # clip.exe reads UTF-16; every other tool reads UTF-8
+    payload = text.encode("utf-16" if os.name == "nt" else "utf-8")
     for cmd in cmds:
         try:
+            # DEVNULL, not pipes: wl-copy/xclip keep a daemon that would hold a pipe open
             proc = subprocess.run(
                 cmd,
-                input=text.encode("utf-8"),
-                capture_output=True,
+                input=payload,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=3,
                 check=False,
                 **windows_no_window_kwargs(),
@@ -117,6 +135,16 @@ def copy_text_to_clipboard(text: str) -> bool:
         except (FileNotFoundError, subprocess.SubprocessError):
             continue
     return False
+
+
+def scroll_units(amount: int) -> int:
+    """Convert a pixel-like scroll amount to pyautogui's per-OS wheel units."""
+    size = abs(int(amount))
+    if sys.platform == "win32":
+        return size  # raw wheel delta (120 per notch)
+    if sys.platform == "darwin":
+        return max(1, round(size / 20))  # lines
+    return max(1, round(size / 100))  # whole wheel clicks
 
 
 class InputBackend(Protocol):
@@ -146,7 +174,22 @@ class PyAutoGUIBackend:
         pt = self._pg.position()
         return int(pt.x), int(pt.y)
 
+    def _off_corner(self, x: int, y: int) -> tuple[int, int]:
+        """Keep out of the exact screen corners, where pyautogui aborts as if the user
+        had thrown the mouse there."""
+        width, height = self._pg.size()
+        if x in (0, width - 1, width) and y in (0, height - 1, height):
+            return (2 if x == 0 else width - 3), (2 if y == 0 else height - 3)
+        return x, y
+
+    def _key(self, key: str) -> str:
+        name = normalize_key_for_platform(key)
+        if not self._pg.isValidKey(name):
+            raise ValueError(f"Unknown key {key!r}")  # pyautogui would silently do nothing
+        return name
+
     def move_to(self, x: int, y: int, duration: float) -> None:
+        x, y = self._off_corner(x, y)
         self._pg.moveTo(x, y, duration=duration, tween=self._pg.easeOutQuad)
 
     def click(
@@ -157,10 +200,12 @@ class PyAutoGUIBackend:
         button: str = "left",
         duration: float = 0.0,
     ) -> None:
+        x, y = self._off_corner(x, y)
         self._pg.moveTo(x, y, duration=duration, tween=self._pg.easeOutQuad)
         self._pg.click(x=x, y=y, clicks=clicks, button=button)
 
     def long_press(self, x: int, y: int, duration: float = 0.8) -> None:
+        x, y = self._off_corner(x, y)
         self._pg.moveTo(x, y, duration=0.12, tween=self._pg.easeOutQuad)
         self._pg.mouseDown(x=x, y=y, button="left")
         try:
@@ -169,6 +214,8 @@ class PyAutoGUIBackend:
             self._pg.mouseUp(x=x, y=y, button="left")
 
     def drag(self, sx: int, sy: int, ex: int, ey: int, duration: float) -> None:
+        sx, sy = self._off_corner(sx, sy)
+        ex, ey = self._off_corner(ex, ey)
         self._pg.moveTo(sx, sy, duration=min(0.15, duration))
         self._pg.dragTo(ex, ey, duration=max(0.15, duration), button="left")
 
@@ -187,23 +234,29 @@ class PyAutoGUIBackend:
         return copy_text_to_clipboard(text)
 
     def press(self, key: str) -> None:
-        self._pg.press(normalize_key_for_platform(key))
+        self._pg.press(self._key(key))
 
     def hotkey(self, keys: list[str]) -> None:
-        norm_keys = [normalize_key_for_platform(k) for k in keys]
+        norm_keys = [self._key(k) for k in keys]
         self._pg.hotkey(*norm_keys)
 
     def scroll(self, direction: str, amount: int, x: Optional[int], y: Optional[int]) -> None:
         if x is not None and y is not None:
+            x, y = self._off_corner(x, y)
             self._pg.moveTo(x, y, duration=0.08)
+        units = scroll_units(amount)
         if direction == "up":
-            self._pg.scroll(abs(amount))
+            self._pg.scroll(units)
         elif direction == "down":
-            self._pg.scroll(-abs(amount))
-        elif direction == "left":
-            self._pg.hscroll(-abs(amount))
-        elif direction == "right":
-            self._pg.hscroll(abs(amount))
+            self._pg.scroll(-units)
+        elif direction in ("left", "right"):
+            signed = units if direction == "right" else -units
+            if sys.platform == "win32":
+                # pyautogui.hscroll scrolls vertically on Windows; Shift+wheel is horizontal
+                with self._pg.hold("shift"):
+                    self._pg.scroll(-signed)
+            else:
+                self._pg.hscroll(signed)
 
 
 @dataclass
@@ -234,6 +287,7 @@ class ActionExecutor:
         self.on_drag_visual = on_drag_visual
         self.on_annotate = on_annotate
         self.on_clear_annotations = on_clear_annotations
+        self.last_escape_at = float("-inf")  # when the agent itself last pressed Esc
 
     @property
     def backend(self) -> InputBackend:
@@ -249,7 +303,7 @@ class ActionExecutor:
         self.takeover.reset()
 
     def _check_takeover(self) -> None:
-        if not self.config.pause_on_mouse_takeover:
+        if not self.config.pause_on_mouse_takeover or isinstance(self.backend, AndroidInputBackend):
             return
         cx, cy = self.backend.position()
         if self.takeover.check_takeover(cx, cy):
@@ -265,7 +319,23 @@ class ActionExecutor:
             self.takeover.record_agent_position(fallback_x, fallback_y)
 
     def execute(self, action: PilotAction, monitor: MonitorBounds) -> ExecutionOutcome:
-        """Execute a single validated PilotAction."""
+        """Execute a single validated PilotAction.
+
+        An action that cannot be performed is reported back, so the model can try another way.
+        """
+        keys = [action.key] if isinstance(action, PressKeyAction) else getattr(action, "keys", [])
+        presses_escape = any(canonical_key(k) in ("esc", "escape") for k in keys)
+        try:
+            if presses_escape:
+                self.last_escape_at = time.monotonic()
+            return self._execute(action, monitor)
+        except (AndroidADBError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            return ExecutionOutcome(False, f"{action.type.value} failed: {exc}")
+        finally:
+            if presses_escape:
+                self.last_escape_at = time.monotonic()
+
+    def _execute(self, action: PilotAction, monitor: MonitorBounds) -> ExecutionOutcome:
         speed = self.config.speed_profile()
         move_dur = speed["move_duration"]
         type_int = speed["type_interval"]
@@ -348,8 +418,11 @@ class ActionExecutor:
 
         if isinstance(action, TypeAction):
             if action.clear_before:
-                self.backend.hotkey([primary_modifier_key(), "a"])
-                self.backend.press("backspace")
+                if isinstance(self.backend, AndroidInputBackend):
+                    self.backend.clear_text()
+                else:
+                    self.backend.hotkey([primary_modifier_key(), "a"])
+                    self.backend.press("backspace")
             self.backend.write(action.text, interval=type_int)
             if action.press_enter:
                 self.backend.press("enter")
@@ -358,6 +431,10 @@ class ActionExecutor:
         if isinstance(action, ClipboardAction):
             set_cb = getattr(self.backend, "set_clipboard", copy_text_to_clipboard)
             copied = bool(set_cb(action.text)) if action.text else True
+            if action.operation == "paste" and action.text and not copied:
+                # Pasting now would insert whatever was on the clipboard before
+                self.backend.write(action.text, interval=type_int)
+                return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
             if action.operation == "paste":
                 self.backend.hotkey([primary_modifier_key(), "v"])
                 return ExecutionOutcome(copied, f"Pasted {len(action.text)} chars from clipboard")
@@ -405,6 +482,7 @@ class ActionExecutor:
                     shell=True,
                     capture_output=True,
                     text=True,
+                    errors="replace",
                     timeout=30,
                     env=sanitized_env,
                     **windows_no_window_kwargs(),

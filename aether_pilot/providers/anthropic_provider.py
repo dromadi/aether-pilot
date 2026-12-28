@@ -51,8 +51,7 @@ class AnthropicProvider(BaseProvider):
         }
         payload = {
             "model": self.model,
-            "max_tokens": 1024,
-            "temperature": 0.15,
+            "max_tokens": 4096,
             "system": system_prompt,
             "messages": [
                 {
@@ -72,10 +71,11 @@ class AnthropicProvider(BaseProvider):
             ],
         }
 
-        data = await self._post_json_with_retry(
+        data = await self._post_plan(
             self.API_URL,
             headers=headers,
             json_payload=payload,
+            brief={"output_config": {"effort": "low"}},
         )
         try:
             text_blocks = [

@@ -13,9 +13,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -107,7 +109,8 @@ def validate_browser_url(url: str) -> str:
 
     # Auto-prefix bare domain names like "github.com" while rejecting dangerous schemes
     if "://" not in raw and not raw.lower().startswith(("javascript:", "data:", "vbscript:", "file:", "about:", "chrome:")):
-        raw = "https://" + raw
+        host = re.split(r"[/:?#]", raw, maxsplit=1)[0].lower()
+        raw = ("http://" if host in ("localhost", "127.0.0.1") else "https://") + raw
 
     parsed = urlparse(raw)
     scheme = (parsed.scheme or "").lower()
@@ -175,6 +178,8 @@ _DOM_INDEX_JS = r"""
     '[role="checkbox"]', '[role="combobox"]', '[role="textbox"]',
     '[contenteditable="true"]'
   ].join(',');
+  // Drop ids from earlier snapshots: a stale duplicate would make a click hit the wrong node
+  document.querySelectorAll('[data-aether-id]').forEach(n => n.removeAttribute('data-aether-id'));
   const nodes = Array.from(document.querySelectorAll(selectors));
   const items = [];
   let nextId = 1;
@@ -204,10 +209,10 @@ _DOM_INDEX_JS = r"""
     let label = (
       el.getAttribute('aria-label') ||
       el.getAttribute('placeholder') ||
+      (editable ? '' : el.innerText || el.value) ||
       el.getAttribute('title') ||
       el.getAttribute('name') ||
-      el.innerText ||
-      el.value ||
+      (inputType === 'password' ? '' : el.innerText || el.value) ||
       ''
     ).replace(/\s+/g, ' ').trim();
 
@@ -238,6 +243,8 @@ _DOM_INDEX_JS = r"""
 class BrowserCDPBridge:
     """Async Chrome DevTools Protocol client for zero-mouse-hijack browser automation."""
 
+    LAUNCH_TIMEOUT = 30.0
+
     def __init__(self, host: str = "127.0.0.1", port: int = 9222) -> None:
         self.host, self.port = validate_cdp_endpoint(host, port)
         self._proc: Optional[subprocess.Popen] = None
@@ -249,7 +256,7 @@ class BrowserCDPBridge:
     async def probe_active_page_ws(self, timeout: float = 0.35) -> Optional[str]:
         """Return the WebSocket debugger URL of the active browser tab, or None if unavailable."""
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                 resp = await client.get(f"{self.http_base}/json/list")
                 if resp.status_code != 200:
                     return None
@@ -303,15 +310,17 @@ class BrowserCDPBridge:
             env=sanitized_env,
         )
 
-        # Poll up to 6 seconds for the CDP HTTP endpoint to become ready
-        for _ in range(20):
+        # A first start with a new profile can take over 10 seconds on a slow machine
+        deadline = time.monotonic() + self.LAUNCH_TIMEOUT
+        while time.monotonic() < deadline:
             await asyncio.sleep(0.3)
             ws_url = await self.probe_active_page_ws(timeout=0.5)
             if ws_url:
                 return ws_url
 
         raise BrowserBridgeError(
-            f"Launched {Path(binary).name}, but CDP port {self.port} did not respond within 6s."
+            f"Launched {Path(binary).name}, but CDP port {self.port} did not respond within "
+            f"{self.LAUNCH_TIMEOUT:.0f}s."
         )
 
     async def _eval_js(self, expression: str, ws_url: Optional[str] = None) -> Any:
@@ -341,7 +350,9 @@ class BrowserCDPBridge:
 
         req_id = 1
         try:
-            async with websockets.connect(ws_url, max_size=8 * 1024 * 1024) as ws:
+            async with websockets.connect(
+                ws_url, max_size=8 * 1024 * 1024, proxy=None  # always this machine
+            ) as ws:
                 await ws.send(json.dumps({"id": req_id, "method": method, "params": params}))
                 while True:
                     raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
@@ -384,9 +395,29 @@ class BrowserCDPBridge:
             await self.launch_browser(start_url=safe_url)
             return f"Launched browser and navigated to {safe_url}"
 
-        await self._cdp_call(ws_url, "Page.navigate", {"url": safe_url})
+        res = await self._cdp_call(ws_url, "Page.navigate", {"url": safe_url})
+        if isinstance(res, dict) and res.get("errorText"):
+            raise BrowserBridgeError(f"Could not open {safe_url}: {res['errorText']}")
         await asyncio.sleep(0.8)
         return f"Navigated browser to {safe_url}"
+
+    async def describe_selector(self, selector: str) -> str:
+        """Return the real label of the node a CSS selector matches ("" when unavailable)."""
+        js = f"""
+        (() => {{
+          const el = {_build_dom_lookup_js(dom_id=None, selector=selector)};
+          if (!el) return '';
+          return [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' &&
+            ['button', 'submit', 'reset'].includes(el.type) ? el.value : '',
+            el.getAttribute('title'), el.getAttribute('href')]
+            .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200);
+        }})()
+        """
+        try:
+            res = await self._eval_js(js)
+        except BrowserBridgeError:
+            return ""
+        return res if isinstance(res, str) else ""
 
     async def click_dom(self, dom_id: Optional[int] = None, selector: str = "") -> str:
         target_expr = _build_dom_lookup_js(dom_id=dom_id, selector=selector)
@@ -431,7 +462,14 @@ class BrowserCDPBridge:
           el.focus();
           const incoming = {text_json};
           const clearFirst = {clear_js};
-          if (el.isContentEditable) {{
+          if (el.tagName === 'SELECT') {{
+            const want = incoming.trim().toLowerCase();
+            const opts = Array.from(el.options);
+            const opt = opts.find(o => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want)
+              || opts.find(o => want && o.text.toLowerCase().includes(want));
+            if (!opt) return {{ ok: false, error: 'No matching option in dropdown' }};
+            el.value = opt.value;
+          }} else if (el.isContentEditable) {{
             el.innerText = clearFirst ? incoming : (el.innerText + incoming);
           }} else {{
             const nextVal = clearFirst ? incoming : ((el.value || '') + incoming);
@@ -445,10 +483,11 @@ class BrowserCDPBridge:
           el.dispatchEvent(new Event('input', {{ bubbles: true }}));
           el.dispatchEvent(new Event('change', {{ bubbles: true }}));
           if ({enter_js}) {{
-            const evInit = {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }};
-            el.dispatchEvent(new KeyboardEvent('keydown', evInit));
+            const evInit = {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }};
+            const proceed = el.dispatchEvent(new KeyboardEvent('keydown', evInit));
             el.dispatchEvent(new KeyboardEvent('keyup', evInit));
-            if (el.form && typeof el.form.requestSubmit === 'function') {{
+            // A page that handled Enter itself cancels the event; submitting too would send twice
+            if (proceed && el.form && typeof el.form.requestSubmit === 'function') {{
               try {{ el.form.requestSubmit(); }} catch (e) {{}}
             }}
           }}

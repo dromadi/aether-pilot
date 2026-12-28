@@ -42,7 +42,7 @@ aether-pilot --onboarding
 
 ---
 
-## Why v2.1 Beats Pixels-Only Agents (like Skydive)
+## How It Finds Things on Screen
 
 1. **Layer 1 — Chromium CDP Live DOM Bridge (`browser_bridge.py`):**
    - Connects directly to Chrome, Edge, Brave, or Chromium via Chrome DevTools Protocol (`127.0.0.1:9222`).
@@ -57,11 +57,29 @@ aether-pilot --onboarding
 
 ## Core Features
 
-- **5 Pluggable AI Brains:** **Google Gemini** (+ `--live` full-duplex WebSocket), **OpenAI**, **Anthropic Claude**, **OpenRouter**, and **100% Offline Ollama** (`qwen2.5vl:7b`, `llama3.2-vision`).
+- **5 Pluggable AI Brains:** **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, and **100% Offline Ollama** (`qwen2.5vl:7b`, `llama3.2-vision`).
 - **Two-Way Voice (STT + Jarvis TTS) & Mid-Task Steering:** Speak via **Local Offline Whisper**, **Gemini Audio**, or **OpenAI Whisper**; hear concise **Jarvis Voice Replies** (`--tts system`) with instant barge-in cancellation.
+- **Live Mode (real time, Gemini API key):** press **Live** and just talk. The model watches your screen, hears you, answers aloud and acts, and stops at once when you interrupt. Your screen and microphone are streamed to Google while it is on. With speakers, the mic is silenced while it talks; turn on "I use headphones" in Settings to interrupt it mid-sentence.
+- **Hands-Free Mic:** press **Mic**, say one command, and it is sent when you stop talking. Works with the installers, no Python needed.
+- **Fast Speed Setting:** asks the AI to think briefly and fills whole forms in one step. Quicker, but may be less accurate on hard tasks.
 - **Desktop + Android ADB Pilot + MCP Bridge:** Drive desktop apps, Android phones (`--android`), and stdio **Model Context Protocol** tools.
 - **Transparent Overlay, System Tray & Live Telemetry HUD:** Click ripples, drag trajectory arrows, amber **Click Approval target crosshairs**, 1-click **Browser** launcher, and collapsible Live Activity & Latency Drawer.
 - **Hardened Security (`0600` Config & Redacted Audit Log):** Atomic owner-only permissions, child process API-key scrubbing, ADB shell sanitization, URL scheme guards (`javascript:`/`file:` blocked), Windows `CREATE_NO_WINDOW` subprocess hardening, Double-`Esc` stop, and Mouse Takeover auto-pause.
+
+---
+
+## Compared With ChatGPT Skydive
+
+| | ChatGPT Skydive | Aether Pilot |
+|---|---|---|
+| Sees the screen | Continuous video | One frame per second in Live mode, otherwise one screenshot per step |
+| Voice | Streams to the model, can be interrupted | Same in Live mode (needs headphones to interrupt while it speaks) |
+| AI model | OpenAI only | Your choice, including offline (Live mode: Gemini only) |
+| Platforms | macOS, Windows | macOS, Windows, Linux, Android |
+| Cost | Eligible ChatGPT plans | Free and open source; you pay your own API usage |
+| Measured speed | About 2 minutes per OSWorld 2.1 task (OpenAI's figure) | Not measured yet: run [`benchmarks/`](benchmarks/README.md) |
+
+Skydive details are from [OpenAI](https://openai.com/index/meet-skydive/), December 2026.
 
 ---
 
@@ -117,6 +135,7 @@ aether_pilot/
 ├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
 ├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
+├── live.py              # Real-time Gemini Live session: streams screen + mic, speaks, acts, handles interruptions
 ├── agent.py             # Hybrid observe -> ground (CDP+AX+OCR) -> guard -> act loop
 ├── providers/           # Pooled & retried adapters: Gemini, Gemini Live WS, OpenAI, Anthropic, OpenRouter, Ollama
 └── ui/                  # PySide6 OnboardingWizard, ScreenOverlay, FloatingHUD, SystemTray & Tabbed Settings

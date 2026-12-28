@@ -10,11 +10,14 @@ checkboxes) with exact normalized 0..1000 center coordinates across:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Optional
@@ -54,6 +57,15 @@ class UIElementSnapshot:
 
     def get(self, elem_id: int) -> Optional[UIElement]:
         return self.by_id.get(int(elem_id))
+
+    def element_at(self, x: int, y: int) -> Optional[UIElement]:
+        """Return the smallest control whose bounds contain a normalized 0..1000 point."""
+        hits = [
+            el
+            for el in self.elements
+            if abs(x - el.x) * 2 <= el.width and abs(y - el.y) * 2 <= el.height
+        ]
+        return min(hits, key=lambda el: el.width * el.height, default=None)
 
     def format_for_prompt(self, max_items: int = 55) -> str:
         if not self.elements:
@@ -238,7 +250,8 @@ def capture_android_accessibility(
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=6,
             check=False,
             **windows_no_window_kwargs(),
@@ -256,7 +269,8 @@ def capture_android_accessibility(
             cat_proc = subprocess.run(
                 _adb_base(valid_serial) + ["exec-out", "cat", "/sdcard/aether_uidump.xml"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 check=False,
                 **windows_no_window_kwargs(),
@@ -303,6 +317,178 @@ def _normalize_desktop_rect(
     nw = max(1, min(1000, round((width / float(tw)) * 1000.0)))
     nh = max(1, min(1000, round((height / float(th)) * 1000.0)))
     return nx, ny, nw, nh
+
+
+# Loads UI Automation once, then answers one JSON line per request line (our own PID, whose
+# windows are skipped so the agent looks at the user's app instead of its own HUD).
+_WINDOWS_UIA_SCRIPT = r"""
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
+$refs = @([System.Windows.Automation.AutomationElement], [System.Windows.Automation.ControlType],
+          [System.Windows.Rect]) | ForEach-Object { $_.Assembly.Location }
+Add-Type -ReferencedAssemblies $refs @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+public class AetherWin {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+    static bool Usable(IntPtr h, uint own) {
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4);
+        return pid != own && cloaked == 0 && IsWindowVisible(h) && !IsIconic(h)
+            && GetWindowTextLength(h) > 0;
+    }
+    // Without this, coordinates may be scaled on displays set to 125% or more
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    public static IntPtr Target(uint own) {
+        IntPtr h = GetForegroundWindow();
+        uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid);
+        if (h != IntPtr.Zero && pid != own) return h;
+        for (h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2))
+            if (Usable(h, own)) return h;
+        return IntPtr.Zero;
+    }
+    static readonly Condition Wanted = MakeCondition();
+    static Condition MakeCondition() {
+        ControlType[] kinds = { ControlType.Button, ControlType.Edit, ControlType.Hyperlink,
+            ControlType.MenuItem, ControlType.TabItem, ControlType.CheckBox, ControlType.RadioButton,
+            ControlType.ComboBox, ControlType.ListItem };
+        List<Condition> any = new List<Condition>();
+        foreach (ControlType k in kinds)
+            any.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, k));
+        return new AndCondition(new OrCondition(any.ToArray()),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+    }
+    public static Hashtable Read(uint own) {
+        ArrayList items = new ArrayList();
+        Hashtable reply = new Hashtable();
+        reply["title"] = ""; reply["items"] = items; reply["error"] = "";
+        IntPtr h = Target(own);
+        if (h == IntPtr.Zero) return reply;
+        AutomationElement root = AutomationElement.FromHandle(h);
+        reply["title"] = root.Current.Name ?? "";
+        // Fetch every property in one cross-process call instead of one call per element
+        CacheRequest cache = new CacheRequest();
+        cache.Add(AutomationElement.NameProperty);
+        cache.Add(AutomationElement.ControlTypeProperty);
+        cache.Add(AutomationElement.BoundingRectangleProperty);
+        AutomationElementCollection found;
+        using (cache.Activate()) { found = root.FindAll(TreeScope.Descendants, Wanted); }
+        foreach (AutomationElement el in found) {
+            if (items.Count >= 60) break;
+            System.Windows.Rect r = el.Cached.BoundingRectangle;
+            if (r.IsEmpty || r.Width <= 2 || r.Height <= 2) continue;
+            string kind = el.Cached.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLower();
+            string name = (el.Cached.Name ?? "").Trim();
+            if (name == "" && kind != "edit") continue;
+            Hashtable item = new Hashtable();
+            item["role"] = kind; item["name"] = name;
+            item["l"] = r.Left; item["t"] = r.Top; item["w"] = r.Width; item["h"] = r.Height;
+            items.Add(item);
+        }
+        return reply;
+    }
+}
+'@
+[void][AetherWin]::SetProcessDPIAware()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    try { $reply = [AetherWin]::Read([uint32]$line) }
+    catch { $reply = @{ title=""; items=@(); error="$_" } }
+    [Console]::Out.WriteLine(($reply | ConvertTo-Json -Compress -Depth 4))
+    [Console]::Out.Flush()
+}
+"""
+
+
+class _JsonLineHelper:
+    """A child process that stays running and answers one JSON line per request line.
+
+    Starting PowerShell and loading UI Automation takes seconds; asking a warm one does not.
+    """
+
+    def __init__(self, command: list[str], start_timeout: float = 15.0, timeout: float = 5.0) -> None:
+        self._command = command
+        self._start_timeout = start_timeout
+        self._timeout = timeout
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._lines: queue.Queue[str] = queue.Queue()
+        self._failures = 0
+
+    def _start(self) -> None:
+        self._lines = queue.Queue()
+        proc = self._proc = subprocess.Popen(
+            self._command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            **windows_no_window_kwargs(),
+        )
+
+        def _pump(lines: queue.Queue[str] = self._lines) -> None:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                lines.put(line)
+            lines.put("")  # process ended
+
+        threading.Thread(target=_pump, daemon=True).start()
+
+    def request(self, line: str) -> Optional[dict]:
+        """Return the reply, or None on failure (the next request starts a fresh process)."""
+        with self._lock:
+            if self._failures >= 3:
+                return None  # it does not work on this machine; stop costing every step a wait
+            try:
+                fresh = self._proc is None or self._proc.poll() is not None
+                if fresh:
+                    self._start()
+                self._proc.stdin.write(line + "\n")  # type: ignore[union-attr]
+                self._proc.stdin.flush()  # type: ignore[union-attr]
+                raw = self._lines.get(timeout=self._start_timeout if fresh else self._timeout)
+                reply = json.loads(raw.lstrip("\ufeff"))
+                self._failures = 0
+                return reply if isinstance(reply, dict) else None
+            except (OSError, ValueError, queue.Empty):
+                self._failures += 1
+                self._kill()  # a late reply must never answer a later request
+                return None
+
+    def _kill(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill()
+
+
+_WINDOWS_HELPER = _JsonLineHelper(
+    [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        base64.b64encode(_WINDOWS_UIA_SCRIPT.encode("utf-16-le")).decode("ascii"),
+    ]
+)
 
 
 def _capture_windows_uia(monitor: MonitorBounds, max_elements: int = 60) -> UIElementSnapshot:
@@ -373,61 +559,12 @@ def _capture_windows_uia(monitor: MonitorBounds, max_elements: int = 60) -> UIEl
     except Exception:
         return UIElementSnapshot(source="windows-uiautomation")
 
-    # 2. Zero-dependency `.NET System.Windows.Automation` via PowerShell
+    # 2. Zero-dependency `.NET System.Windows.Automation` via a PowerShell helper
     if not shutil.which("powershell"):
         return UIElementSnapshot(source="windows-dotnet-uia")
-
-    ps_script = r"""
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class WinFg {
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-}
-"@
-$hwnd = [WinFg]::GetForegroundWindow()
-if ($hwnd -eq [IntPtr]::Zero) { Write-Output "{}"; exit }
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-if ($null -eq $root) { Write-Output "{}"; exit }
-$cond = [System.Windows.Automation.Condition]::TrueCondition
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-$items = @()
-$allowed = @("button","edit","hyperlink","menuitem","tabitem","checkbox","radiobutton","combobox")
-foreach ($el in $all) {
-    if ($items.Count -ge 60) { break }
-    try {
-        $cur = $el.Current
-        if ($cur.IsOffscreen) { continue }
-        $prog = ($cur.ControlType.ProgrammaticName -replace "ControlType\.","").ToLower()
-        if ($allowed -notcontains $prog) { continue }
-        $r = $cur.BoundingRectangle
-        if ([double]::IsInfinity($r.Width) -or $r.Width -le 2 -or $r.Height -le 2) { continue }
-        $name = "$($cur.Name)".Trim()
-        if (-not $name -and $prog -ne "edit") { continue }
-        $items += @{ role=$prog; name=$name; l=$r.Left; t=$r.Top; w=$r.Width; h=$r.Height }
-    } catch {}
-}
-@{ title="$($root.Current.Name)"; items=$items } | ConvertTo-Json -Compress -Depth 4
-"""
-    try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            **windows_no_window_kwargs(),
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return UIElementSnapshot(source="windows-dotnet-uia")
-        payload = json.loads(proc.stdout.strip())
-    except Exception:
-        return UIElementSnapshot(source="windows-dotnet-uia")
-
+    payload = _WINDOWS_HELPER.request(str(os.getpid()))
     return _parse_desktop_json_items(
-        payload,
+        payload or {},
         source="windows-dotnet-uia",
         monitor=monitor,
         max_elements=max_elements,
@@ -638,6 +775,14 @@ def _parse_desktop_json_items(
         window_title=str(payload.get("title") or ""),
         elements=elements,
     )
+
+
+def warm_up_accessibility() -> None:
+    """Start the Windows helper in the background so the first step does not wait for it."""
+    if sys.platform == "win32" and detect_desktop_accessibility_backend() == "windows-dotnet-uia":
+        threading.Thread(
+            target=_WINDOWS_HELPER.request, args=(str(os.getpid()),), daemon=True
+        ).start()
 
 
 def capture_accessibility_snapshot(

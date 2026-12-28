@@ -9,6 +9,7 @@ class OpenRouterProvider(OpenAIProvider):
     """OpenAI-compatible provider routed through OpenRouter."""
 
     name = "openrouter"
+    BRIEF_OPTIONS = {"reasoning": {"effort": "low"}}
 
     def __init__(
         self,

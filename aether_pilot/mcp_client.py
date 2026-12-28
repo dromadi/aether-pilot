@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -50,11 +51,12 @@ class MCPStdioClient:
         env = {**base_env, **self.config.env}
         try:
             self._proc = await asyncio.create_subprocess_exec(
-                self.config.command,
+                # Resolve npx.cmd / uvx.exe etc., which CreateProcess cannot find by bare name
+                shutil.which(self.config.command, path=env.get("PATH")) or self.config.command,
                 *self.config.args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,  # an undrained pipe would stall the server
                 env=env,
                 limit=4 * 1024 * 1024,  # 4 MB line buffer for large tool schemas
             )
@@ -99,7 +101,10 @@ class MCPStdioClient:
                     parts.append(str(block.get("text", "")))
                 else:
                     parts.append(json.dumps(block))
-            return "\n".join(parts)[:2000]
+            text = "\n".join(parts)[:2000]
+            if result.get("isError"):
+                raise MCPError(f"{self.config.name}.{tool_name} failed: {text}")
+            return text
         return json.dumps(result)[:2000]
 
     async def close(self) -> None:
@@ -117,6 +122,18 @@ class MCPStdioClient:
             raise MCPError(f"MCP server '{self.config.name}' is not running.")
         payload = {"jsonrpc": "2.0", "method": method, "params": params}
         self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await self._proc.stdin.drain()
+
+    async def _answer_server(self, msg: dict[str, Any]) -> None:
+        """Servers may send requests of their own, with ids that can equal ours."""
+        if msg.get("id") is None or self._proc is None or self._proc.stdin is None:
+            return
+        reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg["id"]}
+        if msg["method"] == "ping":
+            reply["result"] = {}
+        else:
+            reply["error"] = {"code": -32601, "message": "Method not found"}
+        self._proc.stdin.write((json.dumps(reply) + "\n").encode("utf-8"))
         await self._proc.stdin.drain()
 
     async def _request(self, method: str, params: dict[str, Any]) -> Any:
@@ -143,7 +160,10 @@ class MCPStdioClient:
                     msg = json.loads(line.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
                     continue
-                if msg.get("id") != req_id:
+                if isinstance(msg, dict) and "method" in msg:
+                    await self._answer_server(msg)
+                    continue
+                if not isinstance(msg, dict) or msg.get("id") != req_id:
                     continue
                 if "error" in msg:
                     raise MCPError(f"MCP error from '{self.config.name}': {msg['error']}")
@@ -159,11 +179,18 @@ class MCPManager:
 
     async def start_all(self) -> list[MCPToolSpec]:
         all_tools: list[MCPToolSpec] = []
+        errors: list[str] = []
         for cfg in self._configs:
             client = MCPStdioClient(cfg)
-            tools = await client.start()
+            try:
+                tools = await client.start()
+            except MCPError as exc:
+                errors.append(str(exc))  # one broken server must not disable the others
+                continue
             self._clients[cfg.name] = client
             all_tools.extend(tools)
+        if errors:
+            raise MCPError("; ".join(errors))
         return all_tools
 
     def format_tools_prompt(self) -> str:

@@ -48,12 +48,14 @@ dependencies = [
     "pydantic>=2.7.0",
     "python-dotenv>=1.0.1",
     "httpx>=0.27.0",
-    "websockets>=13.0",
+    "websockets>=15.0",
     "Pillow>=10.3.0",
     "mss>=9.0.1",
     "pyautogui>=0.9.54",
+    "pyperclip>=1.8.2",
     "pynput>=1.7.7",
     "PySide6>=6.7.0",
+    "sounddevice>=0.4.7",
 ]
 
 [project.urls]
@@ -66,20 +68,19 @@ Security = "https://github.com/dromadi/aether-pilot/blob/main/SECURITY.md"
 gemini = ["google-genai>=1.0.0"]
 openai = ["openai>=1.50.0"]
 anthropic = ["anthropic>=0.40.0"]
-voice = ["sounddevice>=0.4.7", "numpy>=1.26.0"]
-local-voice = ["sounddevice>=0.4.7", "numpy>=1.26.0", "faster-whisper>=1.0.3"]
+voice = ["sounddevice>=0.4.7"]
+local-voice = ["sounddevice>=0.4.7", "faster-whisper>=1.0.3"]
 ocr = ["rapidocr-onnxruntime>=1.3.0"]
-live = ["websockets>=13.0"]
+live = ["websockets>=15.0"]
 packaging = ["pyinstaller>=6.10.0"]
 all = [
     "google-genai>=1.0.0",
     "openai>=1.50.0",
     "anthropic>=0.40.0",
     "sounddevice>=0.4.7",
-    "numpy>=1.26.0",
     "faster-whisper>=1.0.3",
     "rapidocr-onnxruntime>=1.3.0",
-    "websockets>=13.0",
+    "websockets>=15.0",
 ]
 dev = [
     "pytest>=8.2.0",

@@ -102,7 +102,8 @@ def extract_screen_ocr(jpeg_bytes: bytes, max_items: int = 45) -> list[OCRTextEl
         proc = subprocess.run(
             [tesseract_bin, str(tmp_path), "stdout", "--psm", "11", "tsv"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
             **windows_no_window_kwargs(),
@@ -137,7 +138,7 @@ def parse_tesseract_tsv(
         return []
 
     elements: list[OCRTextElement] = []
-    reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t")
+    reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t", quoting=csv.QUOTE_NONE)
     for row in reader:
         txt = (row.get("text") or "").strip()
         if not txt or len(txt) < 2:

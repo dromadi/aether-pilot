@@ -96,7 +96,9 @@ class SettingsDialog(QDialog):
         self.tts_combo = QComboBox()
         self.tts_combo.addItem("Off (Silent HUD text only)", TTSBackend.OFF.value)
         self.tts_combo.addItem("System Native Voice (Jarvis TTS)", TTSBackend.SYSTEM.value)
-        tts_idx = self.tts_combo.findData(self._config.tts_backend.value)
+        # The "openai" backend from the config file also speaks with the system voice
+        tts_on = self._config.tts_backend != TTSBackend.OFF
+        tts_idx = self.tts_combo.findData((TTSBackend.SYSTEM if tts_on else TTSBackend.OFF).value)
         if tts_idx >= 0:
             self.tts_combo.setCurrentIndex(tts_idx)
         voice_form.addRow("Voice Output (TTS):", self.tts_combo)
@@ -104,6 +106,10 @@ class SettingsDialog(QDialog):
         self.voice_lang = QLineEdit(self._config.voice_language)
         self.voice_lang.setPlaceholderText("id, en, ja, ...")
         voice_form.addRow("Primary Language:", self.voice_lang)
+
+        self.live_headphones = QCheckBox("I use headphones: let me interrupt while it is speaking")
+        self.live_headphones.setChecked(self._config.live_headphones)
+        voice_form.addRow("Live Mode:", self.live_headphones)
 
         self.monitor_spin = QSpinBox()
         self.monitor_spin.setRange(1, 8)
@@ -242,6 +248,7 @@ class SettingsDialog(QDialog):
         self._config.stt_backend = STTBackend(self.stt_combo.currentData())
         self._config.tts_backend = TTSBackend(self.tts_combo.currentData())
         self._config.voice_language = self.voice_lang.text().strip() or "id"
+        self._config.live_headphones = self.live_headphones.isChecked()
         self._config.monitor_index = self.monitor_spin.value()
         self._config.max_steps_per_task = self.max_steps_spin.value()
         self._config.cdp_port = self.cdp_port_spin.value()

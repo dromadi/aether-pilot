@@ -9,7 +9,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist ".venv\Scripts\pythonw.exe" (
+if not exist ".venv\aether-installed" (
     echo [Aether Pilot] First-time setup: creating virtual environment...
     python -m venv .venv
     if errorlevel 1 (
@@ -17,12 +17,13 @@ if not exist ".venv\Scripts\pythonw.exe" (
         exit /b 1
     )
     echo [Aether Pilot] Installing dependencies...
-    ".venv\Scripts\pip.exe" install -q --upgrade pip
-    ".venv\Scripts\pip.exe" install -q .
+    ".venv\Scripts\python.exe" -m pip install -q --upgrade pip
+    ".venv\Scripts\python.exe" -m pip install -q .
     if errorlevel 1 (
         pause
         exit /b 1
     )
+    type nul > ".venv\aether-installed"
 )
 
 start "" ".venv\Scripts\pythonw.exe" -m aether_pilot

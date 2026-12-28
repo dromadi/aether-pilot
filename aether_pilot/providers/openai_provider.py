@@ -1,4 +1,4 @@
-"""OpenAI vision provider for Aether Pilot (GPT-4o, GPT-4.1, GPT-5, etc.)."""
+"""OpenAI vision provider for Aether Pilot (GPT-6 family, etc.)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ class OpenAIProvider(BaseProvider):
 
     name = "openai"
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
+    BRIEF_OPTIONS: dict = {"reasoning_effort": "low"}
 
     def __init__(
         self,
@@ -63,7 +64,6 @@ class OpenAIProvider(BaseProvider):
         }
         payload = {
             "model": self.model,
-            "temperature": 0.15,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -83,10 +83,11 @@ class OpenAIProvider(BaseProvider):
             ],
         }
 
-        data = await self._post_json_with_retry(
+        data = await self._post_plan(
             f"{self.base_url}/chat/completions",
             headers=headers,
             json_payload=payload,
+            brief=self.BRIEF_OPTIONS,
         )
         try:
             text = data["choices"][0]["message"]["content"]
