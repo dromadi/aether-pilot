@@ -70,10 +70,9 @@ def test_gemini_live_payload_builders():
     live = GeminiLiveSession(LiveSessionConfig(api_key="test-key"))
     setup = live.build_setup_payload()
     assert setup["setup"]["model"].startswith("models/gemini-")
-    media = live.build_media_chunk_payload("image/jpeg", b"abc")
-    assert media["realtimeInput"]["mediaChunks"][0]["mimeType"] == "image/jpeg"
-    turn = live.build_text_turn_payload("Open browser")
-    assert turn["clientContent"]["turnComplete"] is True
+    assert setup["setup"]["generationConfig"]["responseModalities"] == ["AUDIO"]
+    media = live.build_media_payload("video", "image/jpeg", b"abc")
+    assert media == {"realtimeInput": {"video": {"mimeType": "image/jpeg", "data": "YWJj"}}}
 
 
 def test_strict_click_approval_mode():

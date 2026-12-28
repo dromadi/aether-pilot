@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from aether_pilot.accessibility import warm_up_accessibility
 from aether_pilot.actions import AnnotateAction, PilotAction
 from aether_pilot.agent import AetherAgent, AgentEvent, AgentState, EventKind
 from aether_pilot.config import ActionSpeed, AetherConfig, TTSBackend
@@ -21,7 +22,7 @@ from aether_pilot.ui.hud import FloatingHUD
 from aether_pilot.ui.onboarding import OnboardingWizard
 from aether_pilot.ui.overlay import ScreenOverlay
 from aether_pilot.ui.settings_dialog import SettingsDialog
-from aether_pilot.voice import VoiceError, VoiceRecorder, transcribe_audio
+from aether_pilot.voice import LiveAudio, VoiceError, VoiceRecorder, transcribe_audio
 
 
 class _QtBridge(QObject):
@@ -35,6 +36,8 @@ class _QtBridge(QObject):
     confirm_requested = Signal(str)
     voice_transcribed = Signal(str)
     voice_failed = Signal(str)
+    speech_ended = Signal()
+    live_ended = Signal()
     toggle_hud = Signal()
     emergency_stop = Signal()
 
@@ -117,12 +120,15 @@ class AetherDesktopApp:
         self.bridge.confirm_requested.connect(self.hud.show_confirmation)
         self.bridge.voice_transcribed.connect(self._on_command_submitted)
         self.bridge.voice_failed.connect(lambda err: self.hud.set_status(f"Voice error: {err}"))
+        self.bridge.speech_ended.connect(self._finish_recording)
+        self.bridge.live_ended.connect(lambda: self.hud.set_live_active(False))
         self.bridge.toggle_hud.connect(self._toggle_hud_visibility)
         self.bridge.emergency_stop.connect(self._on_emergency_stop)
 
         # HUD -> App
         self.hud.command_submitted.connect(self._on_command_submitted)
         self.hud.mic_toggled.connect(self._on_mic_toggled)
+        self.hud.live_toggled.connect(self._on_live_toggled)
         self.hud.tts_toggled.connect(self._on_tts_toggled)
         self.hud.browser_clicked.connect(self._on_launch_browser_clicked)
         self.hud.new_session_clicked.connect(self._on_new_session)
@@ -215,7 +221,9 @@ class AetherDesktopApp:
         lat_str = f" · {latency}ms" if latency else ""
         prefix = f"[Step {event.step}{lat_str}] " if event.step > 0 else ""
 
-        if event.kind == EventKind.CONFIRM_REQUEST and "preview_x" in event.metadata:
+        if event.state != AgentState.WAITING_CONFIRMATION:
+            self.overlay.clear_pending_target()
+        elif event.kind == EventKind.CONFIRM_REQUEST and "preview_x" in event.metadata:
             self.overlay.set_pending_target(
                 int(event.metadata["preview_x"]),
                 int(event.metadata["preview_y"]),
@@ -265,29 +273,63 @@ class AetherDesktopApp:
 
     async def _run_agent_safe(self, goal: str) -> None:
         try:
-            if self.live_mode:
-                await self.agent.run_live(goal)
-            else:
-                await self.agent.run(goal)
+            await self.agent.run(goal)
         except Exception as exc:
             self.bridge.agent_event.emit(
                 AgentEvent(kind=EventKind.ERROR, message=str(exc), state=AgentState.IDLE)
             )
 
+    def _on_live_toggled(self) -> None:
+        if self.agent.live is not None:
+            self.agent.stop("Live session ended.")
+            return
+        if self._active_future is not None and not self._active_future.done():
+            self.hud.set_status("Stop the current task before starting Live.")
+            return
+        if not self.config.gemini_api_key.strip():
+            self.hud.set_status("Live needs a Gemini API key. Open Settings to add one.")
+            self._open_settings()
+            return
+        if self.voice.is_recording:
+            self.voice.stop()
+        self.hud.set_live_active(True)
+        self._active_future = asyncio.run_coroutine_threadsafe(self._run_live_safe(), self._loop)
+
+    async def _run_live_safe(self) -> None:
+        try:
+            await self.agent.run_live(
+                audio_factory=lambda on_chunk: LiveAudio(
+                    on_chunk, headphones=self.config.live_headphones
+                )
+            )
+        except Exception:
+            pass  # run_live has already reported it
+        finally:
+            self.bridge.live_ended.emit()
+
     def _on_mic_toggled(self) -> None:
-        if not self.voice.is_recording:
+        live = self.agent.live
+        if live is not None:
+            live.mic_muted = not live.mic_muted
+            self.hud.set_live_active(True, mic_muted=live.mic_muted)
+        elif self.voice.is_recording:
+            self._finish_recording()
+        else:
             try:
                 self.agent.speaker.stop()  # Stop Jarvis TTS before listening to user
-                self.voice.start()
+                self.voice.start(on_silence=self.bridge.speech_ended.emit)
                 self.hud.set_mic_active(True)
-                self.hud.set_status("Listening... click Mic again to send voice command.")
+                self.hud.set_status("Listening... your command is sent when you stop talking.")
             except VoiceError as exc:
                 self.hud.set_status(str(exc))
-        else:
-            wav = self.voice.stop()
-            self.hud.set_mic_active(False)
-            self.hud.set_status("Transcribing voice command...")
-            asyncio.run_coroutine_threadsafe(self._transcribe_and_dispatch(wav), self._loop)
+
+    def _finish_recording(self) -> None:
+        if not self.voice.is_recording:
+            return  # stopped by hand just before the silence was noticed
+        wav = self.voice.stop()
+        self.hud.set_mic_active(False)
+        self.hud.set_status("Transcribing voice command...")
+        asyncio.run_coroutine_threadsafe(self._transcribe_and_dispatch(wav), self._loop)
 
     async def _transcribe_and_dispatch(self, wav: bytes) -> None:
         try:
@@ -401,8 +443,11 @@ class AetherDesktopApp:
             self._loop.call_soon_threadsafe(self._loop.stop)
 
     def run(self) -> int:
+        warm_up_accessibility()
         self.overlay.show()
         self.hud.show()
         if self.force_onboarding or self.config.needs_onboarding():
             QTimer.singleShot(150, self._open_onboarding)
+        elif self.live_mode:
+            QTimer.singleShot(150, self._on_live_toggled)
         return self.qt_app.exec()

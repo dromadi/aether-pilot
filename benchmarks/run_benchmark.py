@@ -27,7 +27,7 @@ for _entry in (str(HERE), str(HERE.parent)):
 from tasks import TASKS, Context, Task, TestSite  # noqa: E402
 
 from aether_pilot.agent import AetherAgent, AgentEvent, AgentState, EventKind  # noqa: E402
-from aether_pilot.config import DEFAULT_MODELS, AetherConfig, ProviderName  # noqa: E402
+from aether_pilot.config import DEFAULT_MODELS, ActionSpeed, AetherConfig, ProviderName  # noqa: E402
 
 
 @dataclass
@@ -96,6 +96,7 @@ async def run_agent(
     make_agent: Callable[..., AetherAgent],
     name: str,
     timeout: float,
+    live: bool = False,
 ) -> Result:
     clock = Stopwatch()
     confirmations = steps = 0
@@ -117,7 +118,7 @@ async def run_agent(
 
     agent = make_agent(on_event=on_event, on_confirm=on_confirm)
     outcome, answer = "selesai", ""
-    run = asyncio.create_task(agent.run(goal))
+    run = asyncio.create_task(agent.run_live(goal) if live else agent.run(goal))
     try:
         while not run.done():
             await asyncio.wait({run}, timeout=0.25)
@@ -222,6 +223,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=180, help="batas detik per tugas")
     p.add_argument("--provider", choices=[x.value for x in ProviderName])
     p.add_argument("--model")
+    p.add_argument("--speed", choices=[x.value for x in ActionSpeed])
+    p.add_argument("--live", action="store_true", help="pakai mode Live (Gemini) yang real-time")
     p.add_argument("--manual", metavar="NAMA", help="ukur agen lain; kamu yang menjalankannya")
     p.add_argument("--no-pause", action="store_true", help="jangan berhenti di antara tugas")
     p.add_argument("--compare", nargs="+", type=Path, metavar="CSV", help="bandingkan file hasil")
@@ -247,15 +250,19 @@ async def main_async(args: argparse.Namespace) -> int:
         config.model = DEFAULT_MODELS[config.provider]
     if args.model:
         config.model = args.model
-    if not args.manual and config.requires_api_key() and not config.active_api_key():
-        print(f"API key untuk '{config.provider.value}' belum diisi. Buka Settings di Aether Pilot dulu.")
+    provider = ProviderName.GEMINI if args.live else config.provider
+    if not args.manual and config.requires_api_key(provider) and not config.active_api_key(provider):
+        print(f"API key untuk '{provider.value}' belum diisi. Buka Settings di Aether Pilot dulu.")
         return 2
 
     tasks = select_tasks(args.only)
     if not tasks:
         print("Tidak ada tugas untuk dijalankan.")
         return 2
-    name = args.manual or f"aether/{config.model}"
+    if args.speed:
+        config.action_speed = ActionSpeed(args.speed)
+    mode = f"live/{config.live_model}" if args.live else f"{config.model}/{config.action_speed.value}"
+    name = args.manual or f"aether/{mode}"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     root = Path.home() / "AetherBench" / stamp
     out = HERE / "results" / f"{stamp}.csv"
@@ -283,7 +290,9 @@ async def main_async(args: argparse.Namespace) -> int:
                     if args.manual:
                         res = await run_manual(task, attempt, ctx, goal, name)
                     else:
-                        res = await run_agent(task, attempt, ctx, goal, make_agent, name, args.timeout)
+                        res = await run_agent(
+                            task, attempt, ctx, goal, make_agent, name, args.timeout, args.live
+                        )
                     results.append(res)
                     writer.writerow(asdict(res))
                     fh.flush()

@@ -18,6 +18,7 @@ class OpenAIProvider(BaseProvider):
 
     name = "openai"
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
+    BRIEF_OPTIONS: dict = {"reasoning_effort": "low"}
 
     def __init__(
         self,
@@ -82,10 +83,11 @@ class OpenAIProvider(BaseProvider):
             ],
         }
 
-        data = await self._post_json_with_retry(
+        data = await self._post_plan(
             f"{self.base_url}/chat/completions",
             headers=headers,
             json_payload=payload,
+            brief=self.BRIEF_OPTIONS,
         )
         try:
             text = data["choices"][0]["message"]["content"]

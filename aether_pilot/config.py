@@ -170,6 +170,8 @@ class AetherConfig(BaseModel):
     tts_backend: TTSBackend = TTSBackend.OFF
     whisper_model_size: str = "base"
     voice_language: str = "id"
+    live_model: str = "gemini-live-1"
+    live_headphones: bool = False  # keep listening while the agent talks (needs headphones)
     custom_instructions: str = ""
 
     def all_secrets(self) -> tuple[str, ...]:

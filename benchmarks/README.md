@@ -23,13 +23,21 @@ Selama tugas berjalan, jangan sentuh mouse; kalau mouse bergerak, tugas itu dihi
 gagal (`dijeda`). Jika diminta konfirmasi, jawab di terminal. Waktu menunggu jawabanmu
 tidak dihitung.
 
+## Membandingkan mode Aether Pilot
+
+```powershell
+.venv\Scripts\python benchmarks\run_benchmark.py --repeat 3                 # mode biasa
+.venv\Scripts\python benchmarks\run_benchmark.py --repeat 3 --speed fast    # AI berpikir singkat
+.venv\Scripts\python benchmarks\run_benchmark.py --repeat 3 --live          # real-time, butuh API key Gemini
+```
+
 ## Membandingkan dengan agen lain
 
 Mode `--manual` menampilkan tugas yang sama untuk kamu berikan ke agen lain. Tekan Enter
 saat mulai dan selesai; penilaiannya tetap otomatis.
 
 ```powershell
-.venv\Scripts\python benchmarks\run_benchmark.py --manual claude --repeat 3
+.venv\Scripts\python benchmarks\run_benchmark.py --manual skydive --repeat 3
 .venv\Scripts\python benchmarks\run_benchmark.py --compare benchmarks\results\A.csv benchmarks\results\B.csv
 ```
 

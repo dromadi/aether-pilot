@@ -105,6 +105,10 @@ class SettingsDialog(QDialog):
         self.voice_lang.setPlaceholderText("id, en, ja, ...")
         voice_form.addRow("Primary Language:", self.voice_lang)
 
+        self.live_headphones = QCheckBox("I use headphones: let me interrupt while it is speaking")
+        self.live_headphones.setChecked(self._config.live_headphones)
+        voice_form.addRow("Live Mode:", self.live_headphones)
+
         self.monitor_spin = QSpinBox()
         self.monitor_spin.setRange(1, 8)
         self.monitor_spin.setValue(self._config.monitor_index)
@@ -242,6 +246,7 @@ class SettingsDialog(QDialog):
         self._config.stt_backend = STTBackend(self.stt_combo.currentData())
         self._config.tts_backend = TTSBackend(self.tts_combo.currentData())
         self._config.voice_language = self.voice_lang.text().strip() or "id"
+        self._config.live_headphones = self.live_headphones.isChecked()
         self._config.monitor_index = self.monitor_spin.value()
         self._config.max_steps_per_task = self.max_steps_spin.value()
         self._config.cdp_port = self.cdp_port_spin.value()

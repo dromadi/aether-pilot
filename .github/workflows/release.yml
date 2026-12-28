@@ -52,7 +52,8 @@ jobs:
             libxcb-keysyms1 \
             libxcb-render-util0 \
             libxcb-shape0 \
-            libxcb-util1
+            libxcb-util1 \
+            libportaudio2
 
       - name: Install package and PyInstaller
         run: |
@@ -72,6 +73,10 @@ jobs:
         run: |
           test -f "${{ matrix.asset_path }}"
           ls -lh "${{ matrix.asset_path }}"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            # The Mic and Live buttons need the bundled PortAudio library
+            pyi-archive_viewer -l "${{ matrix.asset_path }}" | grep -i portaudio
+          fi
           if [[ "${RUNNER_OS}" == "Linux" ]]; then
             APPIMAGE_EXTRACT_AND_RUN=1 "./${{ matrix.asset_path }}" --version
             APPIMAGE_EXTRACT_AND_RUN=1 "./${{ matrix.asset_path }}" --doctor

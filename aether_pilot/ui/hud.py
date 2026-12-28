@@ -62,6 +62,11 @@ QPushButton#MicActive {
     border-color: #A78BFA;
     color: #FFFFFF;
 }
+QPushButton#LiveActive {
+    background-color: #DC2626;
+    border-color: #FCA5A5;
+    color: #FFFFFF;
+}
 QPushButton#TtsActive {
     background-color: rgba(14, 116, 144, 220);
     border-color: #38BDF8;
@@ -107,6 +112,7 @@ class FloatingHUD(QWidget):
 
     command_submitted = Signal(str)
     mic_toggled = Signal()
+    live_toggled = Signal()
     tts_toggled = Signal()
     browser_clicked = Signal()
     new_session_clicked = Signal()
@@ -206,9 +212,17 @@ class FloatingHUD(QWidget):
         input_row.setSpacing(8)
 
         self.mic_btn = QPushButton("Mic")
-        self.mic_btn.setToolTip("Toggle live voice command")
+        self.mic_btn.setToolTip("Speak one command; it is sent when you stop talking")
         self.mic_btn.clicked.connect(self.mic_toggled.emit)
         input_row.addWidget(self.mic_btn)
+
+        self.live_btn = QPushButton("Live")
+        self.live_btn.setToolTip(
+            "Talk naturally while Aether Pilot watches your screen (Gemini API key required).\n"
+            "Your screen and microphone are streamed to Google until you turn it off."
+        )
+        self.live_btn.clicked.connect(self.live_toggled.emit)
+        input_row.addWidget(self.live_btn)
 
         self.input_box = QLineEdit()
         self.input_box.setPlaceholderText("Tell Aether Pilot what to do (or steer mid-task)...")
@@ -271,7 +285,10 @@ class FloatingHUD(QWidget):
         self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
-        self.setFixedWidth(780)
+        # Never let the layout squeeze a button until its text is cut off
+        for button in self.findChildren(QPushButton):
+            button.setMinimumWidth(button.sizeHint().width())
+        self.setFixedWidth(920)
         self.sync_from_config(config)
         self._position_bottom_center()
 
@@ -329,24 +346,37 @@ class FloatingHUD(QWidget):
                 self.speed_combo.setCurrentIndex(idx)
 
         tts_on = config.tts_backend != TTSBackend.OFF
-        self.tts_btn.setObjectName("TtsActive" if tts_on else "")
-        self.tts_btn.setText("Voice: On" if tts_on else "Voice: Off")
-        self.tts_btn.style().unpolish(self.tts_btn)
-        self.tts_btn.style().polish(self.tts_btn)
+        self._restyle(self.tts_btn, "TtsActive" if tts_on else "", "Voice: On" if tts_on else "Voice: Off")
 
     def update_provider_badge(self, config: AetherConfig) -> None:
         self.sync_from_config(config)
 
+    @staticmethod
+    def _restyle(button: QPushButton, name: str, text: str) -> None:
+        button.setObjectName(name)
+        button.setText(text)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        button.setMinimumWidth(button.sizeHint().width())
+
     def set_mic_active(self, active: bool) -> None:
-        self.mic_btn.setObjectName("MicActive" if active else "")
-        self.mic_btn.setText("Listening..." if active else "Mic")
-        self.mic_btn.style().unpolish(self.mic_btn)
-        self.mic_btn.style().polish(self.mic_btn)
+        self._restyle(self.mic_btn, "MicActive" if active else "", "Listening..." if active else "Mic")
+
+    def set_live_active(self, active: bool, mic_muted: bool = False) -> None:
+        """While live, the Mic button mutes and unmutes instead of recording a command."""
+        self._restyle(self.live_btn, "LiveActive" if active else "", "End Live" if active else "Live")
+        if active:
+            self._restyle(self.mic_btn, "" if mic_muted else "MicActive", "Unmute" if mic_muted else "Mute")
+        else:
+            self.set_mic_active(False)
 
     def set_status(self, message: str, state: AgentState | None = None) -> None:
         self.status_lbl.setText(message)
         if state is not None:
             self._state = state
+            if state != AgentState.WAITING_CONFIRMATION and self.confirm_bar.isVisible():
+                self.confirm_bar.setVisible(False)  # answered, or replaced by a new instruction
+                self.adjustSize()
             active = state in (
                 AgentState.RUNNING,
                 AgentState.PAUSED,

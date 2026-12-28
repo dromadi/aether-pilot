@@ -65,10 +65,16 @@ class GeminiProvider(BaseProvider):
             },
         }
 
-        data = await self._post_json_with_retry(
+        data = await self._post_plan(
             url,
             params={"key": self.api_key},
             json_payload=payload,
+            brief={
+                "generationConfig": {
+                    **payload["generationConfig"],
+                    "thinkingConfig": {"thinkingLevel": "low"},
+                }
+            },
         )
         try:
             parts = data["candidates"][0]["content"]["parts"]

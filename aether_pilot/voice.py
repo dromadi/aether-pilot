@@ -1,6 +1,6 @@
 """Voice capture and transcription for Aether Pilot.
 
-Supports thread-safe microphone recording (via sounddevice + numpy) and
+Supports thread-safe microphone recording (via sounddevice) and
 transcribing audio using:
 1. Local offline Whisper (`faster-whisper`) — private, zero API cost
 2. Google Gemini multimodal audio
@@ -12,9 +12,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import math
 import tempfile
 import threading
+import time
 import wave
+from array import array
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
@@ -28,40 +32,101 @@ class VoiceError(RuntimeError):
     """Raised when voice recording or transcription fails."""
 
 
+def _load_sounddevice():
+    """Import sounddevice, or explain what is missing."""
+    try:
+        import sounddevice as sd
+    except ImportError as exc:
+        raise VoiceError(
+            "Voice dependencies not installed. Run: pip install 'aether-pilot[voice]'"
+        ) from exc
+    except OSError as exc:  # the PortAudio system library is absent (mostly on Linux)
+        raise VoiceError(
+            "PortAudio library not found. On Debian/Ubuntu run: sudo apt install libportaudio2"
+        ) from exc
+    return sd
+
+
+def is_microphone_available() -> tuple[bool, str]:
+    """Return (usable, short explanation) without opening the microphone."""
+    try:
+        sd = _load_sounddevice()
+        return True, str(sd.query_devices(kind="input")["name"])
+    except VoiceError as exc:
+        return False, str(exc)
+    except Exception as exc:
+        return False, f"No microphone found ({exc})"
+
+
+def pcm16_rms(pcm: bytes) -> float:
+    """Loudness of 16-bit mono PCM."""
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    if not samples:
+        return 0.0
+    return math.sqrt(sum(s * s for s in samples) / len(samples))
+
+
+class SilenceDetector:
+    """Decides when a spoken command has ended, adapting to the room's background noise."""
+
+    def __init__(self, end_silence: float = 1.2, no_speech_timeout: float = 8.0) -> None:
+        self.end_silence = end_silence
+        self.no_speech_timeout = no_speech_timeout
+        self._noise = float("inf")
+        self._speech = 0.0
+        self._quiet = 0.0
+
+    def feed(self, pcm: bytes, seconds: float) -> bool:
+        """Add one audio block; return True once recording should stop."""
+        level = pcm16_rms(pcm)
+        if level > 0:  # drivers often deliver pure zeros first; also follow a room getting louder
+            self._noise = min(self._noise * 1.005, level)
+        if level > max(250.0, min(self._noise, 5000.0) * 3):
+            self._speech += seconds
+            self._quiet = 0.0
+        else:
+            self._quiet += seconds
+        # A click or cough is shorter than 0.2 s and does not count as speech
+        spoke = self._speech >= 0.2
+        return self._quiet >= (self.end_silence if spoke else self.no_speech_timeout)
+
+
 class VoiceRecorder:
-    """Thread-safe toggle-based microphone recorder that outputs 16kHz mono WAV bytes."""
+    """Microphone recorder that outputs 16kHz mono WAV and can stop itself after speech."""
 
     def __init__(self, sample_rate: int = 16000) -> None:
         self.sample_rate = sample_rate
-        self._frames: list = []
+        self._chunks: list[bytes] = []
         self._lock = threading.Lock()
         self._stream = None
         self.is_recording = False
 
-    def start(self) -> None:
+    def start(self, on_silence: Optional[Callable[[], None]] = None) -> None:
+        """Start recording. `on_silence` is called once, from the audio thread, when the
+        user has finished speaking."""
         if self.is_recording:
             return
-        try:
-            import numpy as np  # noqa: F401
-            import sounddevice as sd
-        except ImportError as exc:
-            raise VoiceError(
-                "Voice dependencies not installed. Run: pip install 'aether-pilot[voice]'"
-            ) from exc
-
+        sd = _load_sounddevice()
+        detector = SilenceDetector() if on_silence is not None else None
         with self._lock:
-            self._frames = []
+            self._chunks = []
 
         def _callback(indata, frames, time_info, status):  # noqa: ARG001
-            chunk = indata.copy()
+            nonlocal detector
+            chunk = bytes(indata)
             with self._lock:
-                self._frames.append(chunk)
+                self._chunks.append(chunk)
+            if detector is not None and detector.feed(chunk, frames / self.sample_rate):
+                detector = None
+                on_silence()  # type: ignore[misc]
 
         try:
-            self._stream = sd.InputStream(
+            self._stream = sd.RawInputStream(
                 samplerate=self.sample_rate,
                 channels=1,
                 dtype="int16",
+                blocksize=self.sample_rate // 20,  # 50 ms
                 callback=_callback,
             )
             self._stream.start()
@@ -75,31 +140,108 @@ class VoiceRecorder:
         if not self.is_recording:
             return b""
         self.is_recording = False
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
+        _close_stream(self._stream)
+        self._stream = None
 
         with self._lock:
-            frames_snapshot = list(self._frames)
-            self._frames.clear()
-
-        if not frames_snapshot:
+            audio = b"".join(self._chunks)
+            self._chunks = []
+        if not audio:
             return b""
 
-        import numpy as np
-
-        audio = np.concatenate(frames_snapshot, axis=0)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)  # int16
             wf.setframerate(self.sample_rate)
-            wf.writeframes(audio.tobytes())
+            wf.writeframes(audio)
         return buf.getvalue()
+
+
+def _close_stream(stream) -> None:
+    if stream is not None:
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:
+            pass
+
+
+class LiveAudio:
+    """Continuous microphone input (16 kHz) plus speaker output (24 kHz) for live sessions.
+
+    There is no echo cancellation, so unless `headphones` is set the microphone is replaced by
+    silence while the agent's voice is playing; otherwise the agent would interrupt itself.
+    """
+
+    INPUT_RATE = 16000
+    OUTPUT_RATE = 24000
+    _ECHO_TAIL_SECONDS = 0.3
+
+    def __init__(self, on_chunk: Callable[[bytes], None], headphones: bool = False) -> None:
+        self._on_chunk = on_chunk
+        self._headphones = headphones
+        self._buffer = bytearray()
+        self._lock = threading.Lock()
+        self._last_played = 0.0
+        self._input = None
+        self._output = None
+        self.muted = False
+
+    @property
+    def is_playing(self) -> bool:
+        with self._lock:
+            pending = bool(self._buffer)
+        return pending or time.monotonic() - self._last_played < self._ECHO_TAIL_SECONDS
+
+    def _on_input(self, indata, frames, time_info, status) -> None:  # noqa: ARG002
+        chunk = bytes(indata)
+        if self.muted or (not self._headphones and self.is_playing):
+            chunk = bytes(len(chunk))  # silence keeps the stream continuous
+        self._on_chunk(chunk)
+
+    def _on_output(self, outdata, frames, time_info, status) -> None:  # noqa: ARG002
+        size = len(outdata)
+        with self._lock:
+            chunk = bytes(self._buffer[:size])
+            del self._buffer[:size]
+        if chunk:
+            self._last_played = time.monotonic()
+        outdata[:] = chunk + bytes(size - len(chunk))
+
+    def start(self) -> None:
+        sd = _load_sounddevice()
+        try:
+            self._output = sd.RawOutputStream(
+                samplerate=self.OUTPUT_RATE, channels=1, dtype="int16", callback=self._on_output
+            )
+            self._output.start()
+            self._input = sd.RawInputStream(
+                samplerate=self.INPUT_RATE,
+                channels=1,
+                dtype="int16",
+                blocksize=self.INPUT_RATE // 20,  # 50 ms
+                callback=self._on_input,
+            )
+            self._input.start()
+        except Exception as exc:
+            self.close()
+            raise VoiceError(f"Could not open microphone or speaker: {exc}") from exc
+
+    def play(self, pcm: bytes) -> None:
+        with self._lock:
+            self._buffer.extend(pcm)
+
+    def clear(self) -> None:
+        """Drop speech that has not been played yet (the user interrupted)."""
+        with self._lock:
+            self._buffer.clear()
+
+    def close(self) -> None:
+        self.clear()
+        _close_stream(self._input)
+        _close_stream(self._output)
+        self._input = self._output = None
 
 
 _LOCAL_WHISPER_CACHE: dict[str, object] = {}

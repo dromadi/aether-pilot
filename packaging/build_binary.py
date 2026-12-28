@@ -44,6 +44,7 @@ HIDDEN_IMPORTS: list[str] = [
     "websockets",
     "PIL",
     "pydantic",
+    "sounddevice",
 ]
 
 
