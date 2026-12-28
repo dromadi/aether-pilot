@@ -18,6 +18,7 @@ from typing import Callable, Optional
 from aether_pilot.actions import (
     ClickAction,
     DoubleClickAction,
+    DragAction,
     HotkeyAction,
     PilotAction,
     RightClickAction,
@@ -91,9 +92,11 @@ class SafetyPolicy:
         self,
         confirm_risky_actions: bool = True,
         allow_shell_tool: bool = False,
+        click_approval_mode: bool = False,
     ) -> None:
         self.confirm_risky_actions = confirm_risky_actions
         self.allow_shell_tool = allow_shell_tool
+        self.click_approval_mode = click_approval_mode
 
     def evaluate(self, action: PilotAction) -> SafetyVerdict:
         if isinstance(action, RunShellAction):
@@ -121,6 +124,16 @@ class SafetyPolicy:
                     f"Confirm running shell command: {cmd}",
                 )
             return SafetyVerdict(RiskLevel.SAFE)
+
+        # Strict Click Approval Mode (inspired by Valen-Team/open-skydive)
+        if self.click_approval_mode and isinstance(
+            action, (ClickAction, DoubleClickAction, RightClickAction, DragAction)
+        ):
+            target = action.label or f"({getattr(action, 'x', getattr(action, 'start_x', 0))}, {getattr(action, 'y', getattr(action, 'start_y', 0))})"
+            return SafetyVerdict(
+                RiskLevel.CONFIRM,
+                f"Approve {action.type.value} on {target}",
+            )
 
         if not self.confirm_risky_actions:
             return SafetyVerdict(RiskLevel.SAFE)

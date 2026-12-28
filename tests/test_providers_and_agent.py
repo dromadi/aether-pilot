@@ -87,6 +87,7 @@ class _ScriptedProvider(BaseProvider):
         steering_notes: list[str] | None = None,
         custom_instructions: str = "",
         allow_shell: bool = False,
+        mcp_tools_doc: str = "",
     ) -> AgentPlan:
         self.received_steering.append(list(steering_notes or []))
         return self._plans.pop(0)

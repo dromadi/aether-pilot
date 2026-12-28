@@ -1,0 +1,164 @@
+"""Lightweight stdio Model Context Protocol (MCP) client for Aether Pilot.
+
+Inspired by ThinkFlowLab/openSkydive: lets Aether Pilot discover and invoke
+external MCP server tools (filesystem, GitHub, browser, databases, etc.)
+directly via JSON-RPC 2.0 instead of slow pixel-by-pixel clicking.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from aether_pilot.config import MCPServerConfig
+
+
+class MCPError(RuntimeError):
+    """Raised when an MCP server connection or tool invocation fails."""
+
+
+@dataclass(frozen=True)
+class MCPToolSpec:
+    server: str
+    name: str
+    description: str = ""
+    input_schema: dict[str, Any] = field(default_factory=dict)
+
+
+class MCPStdioClient:
+    """Async JSON-RPC 2.0 client communicating with a local stdio MCP server."""
+
+    def __init__(self, config: MCPServerConfig) -> None:
+        self.config = config
+        self._proc: Optional[asyncio.subprocess.Process] = None
+        self._next_id = 1
+        self._lock = asyncio.Lock()
+        self.tools: list[MCPToolSpec] = []
+
+    async def start(self) -> list[MCPToolSpec]:
+        env = {**os.environ, **self.config.env}
+        self._proc = await asyncio.create_subprocess_exec(
+            self.config.command,
+            *self.config.args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        await self._request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "aether-pilot", "version": "0.2.0"},
+            },
+        )
+        await self._notify("notifications/initialized", {})
+        resp = await self._request("tools/list", {})
+        raw_tools = resp.get("tools", []) if isinstance(resp, dict) else []
+        self.tools = [
+            MCPToolSpec(
+                server=self.config.name,
+                name=str(t.get("name", "")),
+                description=str(t.get("description", "")),
+                input_schema=dict(t.get("inputSchema", {})),
+            )
+            for t in raw_tools
+            if isinstance(t, dict) and t.get("name")
+        ]
+        return self.tools
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> str:
+        result = await self._request(
+            "tools/call",
+            {"name": tool_name, "arguments": arguments},
+        )
+        if isinstance(result, dict) and "content" in result:
+            parts = []
+            for block in result["content"]:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    parts.append(str(block.get("text", "")))
+                else:
+                    parts.append(json.dumps(block))
+            return "\n".join(parts)[:2000]
+        return json.dumps(result)[:2000]
+
+    async def close(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            self._proc.terminate()
+            try:
+                await asyncio.wait_for(self._proc.wait(), timeout=3.0)
+            except asyncio.TimeoutError:
+                self._proc.kill()
+        self._proc = None
+
+    async def _notify(self, method: str, params: dict[str, Any]) -> None:
+        if self._proc is None or self._proc.stdin is None:
+            raise MCPError(f"MCP server '{self.config.name}' is not running.")
+        payload = {"jsonrpc": "2.0", "method": method, "params": params}
+        self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await self._proc.stdin.drain()
+
+    async def _request(self, method: str, params: dict[str, Any]) -> Any:
+        if self._proc is None or self._proc.stdin is None or self._proc.stdout is None:
+            raise MCPError(f"MCP server '{self.config.name}' is not running.")
+
+        async with self._lock:
+            req_id = self._next_id
+            self._next_id += 1
+            payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+            self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            await self._proc.stdin.drain()
+
+            while True:
+                line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=20.0)
+                if not line:
+                    raise MCPError(f"MCP server '{self.config.name}' closed stdout unexpectedly.")
+                try:
+                    msg = json.loads(line.decode("utf-8"))
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("id") != req_id:
+                    continue
+                if "error" in msg:
+                    raise MCPError(f"MCP error from '{self.config.name}': {msg['error']}")
+                return msg.get("result")
+
+
+class MCPManager:
+    """Manages multiple configured MCP servers and exposes a unified tool prompt & dispatcher."""
+
+    def __init__(self, servers: list[MCPServerConfig] | None = None) -> None:
+        self._configs = [s for s in (servers or []) if s.enabled]
+        self._clients: dict[str, MCPStdioClient] = {}
+
+    async def start_all(self) -> list[MCPToolSpec]:
+        all_tools: list[MCPToolSpec] = []
+        for cfg in self._configs:
+            client = MCPStdioClient(cfg)
+            tools = await client.start()
+            self._clients[cfg.name] = client
+            all_tools.extend(tools)
+        return all_tools
+
+    def format_tools_prompt(self) -> str:
+        lines: list[str] = []
+        for client in self._clients.values():
+            for tool in client.tools:
+                desc = f" — {tool.description}" if tool.description else ""
+                lines.append(f"- server='{tool.server}', tool='{tool.name}'{desc}")
+        return "\n".join(lines)
+
+    async def call(self, server: str, tool: str, arguments: dict[str, Any]) -> str:
+        client = self._clients.get(server)
+        if client is None:
+            raise MCPError(f"MCP server '{server}' is not connected.")
+        return await client.call_tool(tool, arguments)
+
+    async def close_all(self) -> None:
+        for client in self._clients.values():
+            await client.close()
+        self._clients.clear()

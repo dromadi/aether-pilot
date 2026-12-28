@@ -6,6 +6,8 @@ from aether_pilot.config import AetherConfig, ProviderName
 from aether_pilot.providers.anthropic_provider import AnthropicProvider
 from aether_pilot.providers.base import BaseProvider, ProviderError, StepHistoryItem
 from aether_pilot.providers.gemini import GeminiProvider
+from aether_pilot.providers.gemini_live import GeminiLiveSession, LiveSessionConfig
+from aether_pilot.providers.ollama import OllamaProvider
 from aether_pilot.providers.openai_provider import OpenAIProvider
 from aether_pilot.providers.openrouter import OpenRouterProvider
 
@@ -27,6 +29,11 @@ def create_provider(config: AetherConfig) -> BaseProvider:
             model=model,
             base_url=config.openrouter_base_url,
         )
+    if config.provider == ProviderName.OLLAMA:
+        return OllamaProvider(
+            model=model,
+            base_url=config.ollama_base_url,
+        )
     raise ProviderError(f"Unsupported provider: {config.provider}")
 
 
@@ -35,8 +42,11 @@ __all__ = [
     "ProviderError",
     "StepHistoryItem",
     "GeminiProvider",
+    "GeminiLiveSession",
+    "LiveSessionConfig",
     "OpenAIProvider",
     "AnthropicProvider",
     "OpenRouterProvider",
+    "OllamaProvider",
     "create_provider",
 ]

@@ -27,6 +27,7 @@ class ActionType(str, Enum):
     ANNOTATE = "annotate"
     CLEAR_ANNOTATIONS = "clear_annotations"
     RUN_SHELL = "run_shell"
+    CALL_MCP = "call_mcp"
     ASK_USER = "ask_user"
     DONE = "done"
 
@@ -161,6 +162,15 @@ class RunShellAction(BaseModel):
     reason: str = ""
 
 
+class CallMCPAction(BaseModel):
+    """Call an external Model Context Protocol (MCP) tool directly."""
+
+    type: Literal[ActionType.CALL_MCP] = ActionType.CALL_MCP
+    server: str = Field(..., min_length=1, description="Configured MCP server name")
+    tool: str = Field(..., min_length=1, description="Tool name exposed by the MCP server")
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class AskUserAction(BaseModel):
     type: Literal[ActionType.ASK_USER] = ActionType.ASK_USER
     question: str
@@ -185,6 +195,7 @@ PilotAction = Union[
     AnnotateAction,
     ClearAnnotationsAction,
     RunShellAction,
+    CallMCPAction,
     AskUserAction,
     DoneAction,
 ]
@@ -218,6 +229,7 @@ def parse_action(raw: dict[str, Any]) -> PilotAction:
         ActionType.ANNOTATE.value: AnnotateAction,
         ActionType.CLEAR_ANNOTATIONS.value: ClearAnnotationsAction,
         ActionType.RUN_SHELL.value: RunShellAction,
+        ActionType.CALL_MCP.value: CallMCPAction,
         ActionType.ASK_USER.value: AskUserAction,
         ActionType.DONE.value: DoneAction,
     }

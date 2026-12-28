@@ -1,20 +1,25 @@
 """Voice capture and transcription for Aether Pilot.
 
 Supports recording from the microphone (via sounddevice + numpy) and
-transcribing audio using either Google Gemini (multimodal audio) or
-OpenAI Whisper, depending on which API key is configured.
+transcribing audio using:
+1. Local offline Whisper (`faster-whisper`) — private, zero API cost
+2. Google Gemini multimodal audio
+3. OpenAI Whisper API
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import tempfile
 import wave
+from pathlib import Path
 from typing import Optional
 
 import httpx
 
-from aether_pilot.config import AetherConfig, ProviderName
+from aether_pilot.config import AetherConfig, ProviderName, STTBackend
 
 
 class VoiceError(RuntimeError):
@@ -79,24 +84,95 @@ class VoiceRecorder:
         return buf.getvalue()
 
 
+_LOCAL_WHISPER_CACHE: dict[str, object] = {}
+
+
+def _local_whisper_available() -> bool:
+    try:
+        import faster_whisper  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def _transcribe_local_whisper_sync(wav_bytes: bytes, model_size: str, language: str) -> str:
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise VoiceError(
+            "Local Whisper requires 'faster-whisper'. Run: pip install 'aether-pilot[local-voice]'"
+        ) from exc
+
+    model = _LOCAL_WHISPER_CACHE.get(model_size)
+    if model is None:
+        model = WhisperModel(model_size, device="auto", compute_type="int8")
+        _LOCAL_WHISPER_CACHE[model_size] = model
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp.write(wav_bytes)
+        tmp_path = Path(tmp.name)
+
+    try:
+        segments, _ = model.transcribe(  # type: ignore[attr-defined]
+            str(tmp_path),
+            language=language or None,
+            vad_filter=True,
+        )
+        return " ".join(seg.text.strip() for seg in segments).strip()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 async def transcribe_audio(wav_bytes: bytes, config: AetherConfig) -> str:
-    """Transcribe recorded WAV audio using Gemini or OpenAI Whisper."""
+    """Transcribe recorded WAV audio using local Whisper, Gemini, or OpenAI Whisper."""
     if not wav_bytes:
         return ""
 
-    # Prefer Gemini if active or key available, otherwise OpenAI Whisper
+    backend = config.stt_backend
     gemini_key = config.active_api_key(ProviderName.GEMINI)
     openai_key = config.active_api_key(ProviderName.OPENAI)
 
+    if backend == STTBackend.LOCAL_WHISPER:
+        return await asyncio.to_thread(
+            _transcribe_local_whisper_sync,
+            wav_bytes,
+            config.whisper_model_size,
+            config.voice_language,
+        )
+    if backend == STTBackend.GEMINI:
+        if not gemini_key:
+            raise VoiceError("STT backend is set to Gemini, but GEMINI_API_KEY is missing.")
+        return await _transcribe_gemini(wav_bytes, gemini_key, config.voice_language)
+    if backend == STTBackend.OPENAI:
+        if not openai_key:
+            raise VoiceError("STT backend is set to OpenAI, but OPENAI_API_KEY is missing.")
+        return await _transcribe_openai(wav_bytes, openai_key, config.voice_language)
+
+    # AUTO mode: prefer local Whisper when using Ollama or if installed offline; otherwise cloud
+    if config.provider == ProviderName.OLLAMA and _local_whisper_available():
+        return await asyncio.to_thread(
+            _transcribe_local_whisper_sync,
+            wav_bytes,
+            config.whisper_model_size,
+            config.voice_language,
+        )
     if config.provider == ProviderName.GEMINI and gemini_key:
         return await _transcribe_gemini(wav_bytes, gemini_key, config.voice_language)
     if openai_key:
         return await _transcribe_openai(wav_bytes, openai_key, config.voice_language)
     if gemini_key:
         return await _transcribe_gemini(wav_bytes, gemini_key, config.voice_language)
+    if _local_whisper_available():
+        return await asyncio.to_thread(
+            _transcribe_local_whisper_sync,
+            wav_bytes,
+            config.whisper_model_size,
+            config.voice_language,
+        )
 
     raise VoiceError(
-        "Voice transcription requires either a GEMINI_API_KEY or OPENAI_API_KEY in Settings."
+        "Voice transcription requires 'faster-whisper' (local offline) or a GEMINI_API_KEY / OPENAI_API_KEY."
     )
 
 

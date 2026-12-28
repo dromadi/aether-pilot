@@ -56,6 +56,7 @@ class ScreenOverlay(QWidget):
 
         self._ripples: list[_ClickRipple] = []
         self._annotations: list[_ScreenAnnotation] = []
+        self._pending_target: tuple[int, int, str] | None = None
 
         screen = QApplication.primaryScreen()
         if screen is not None:
@@ -67,6 +68,15 @@ class ScreenOverlay(QWidget):
 
     def add_click_ripple(self, x: int, y: int, label: str = "") -> None:
         self._ripples.append(_ClickRipple(x=x, y=y, label=label, created_at=time.monotonic()))
+        self.update()
+
+    def set_pending_target(self, x: int, y: int, label: str = "") -> None:
+        """Show an amber target crosshair on screen while waiting for Click Approval."""
+        self._pending_target = (x, y, label or "Pending Click")
+        self.update()
+
+    def clear_pending_target(self) -> None:
+        self._pending_target = None
         self.update()
 
     def add_annotation(self, action: AnnotateAction, monitor: MonitorBounds) -> None:
@@ -98,12 +108,25 @@ class ScreenOverlay(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        if not self._ripples and not self._annotations:
+        if not self._ripples and not self._annotations and self._pending_target is None:
             return
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         now = time.monotonic()
+
+        # 0. Draw pending Click Approval crosshair target
+        if self._pending_target is not None:
+            tx, ty, tlabel = self._pending_target
+            lx = tx - self.x()
+            ly = ty - self.y()
+            amber = QColor("#F59E0B")
+            painter.setPen(QPen(amber, 3))
+            painter.setBrush(QColor(245, 158, 11, 45))
+            painter.drawEllipse(QPointF(lx, ly), 22, 22)
+            painter.drawLine(QPointF(lx - 30, ly), QPointF(lx + 30, ly))
+            painter.drawLine(QPointF(lx, ly - 30), QPointF(lx, ly + 30))
+            self._draw_label_pill(painter, lx + 26, ly - 28, f"Approve: {tlabel}", "#F59E0B", 245)
 
         # 1. Draw click ripples
         for ripple in self._ripples:

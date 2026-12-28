@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aether-pilot"
-version = "0.1.0"
-description = "Open-source real-time voice & vision desktop computer-use agent with multi-provider AI and transparent on-screen overlay."
+version = "0.2.0"
+description = "Open-source real-time voice & vision desktop + Android computer-use agent with multi-provider AI, Ollama offline mode, MCP tools, and transparent on-screen overlay."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [
     { name = "dromadi" }
 ]
-keywords = ["ai", "agent", "computer-use", "desktop", "voice", "vision", "overlay", "gemini", "openai", "anthropic", "openrouter"]
+keywords = ["ai", "agent", "computer-use", "desktop", "android", "voice", "vision", "overlay", "mcp", "ollama", "gemini", "openai", "anthropic", "openrouter"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -40,12 +40,16 @@ gemini = ["google-genai>=1.0.0"]
 openai = ["openai>=1.50.0"]
 anthropic = ["anthropic>=0.40.0"]
 voice = ["sounddevice>=0.4.7", "numpy>=1.26.0"]
+local-voice = ["sounddevice>=0.4.7", "numpy>=1.26.0", "faster-whisper>=1.0.3"]
+live = ["websockets>=13.0"]
 all = [
     "google-genai>=1.0.0",
     "openai>=1.50.0",
     "anthropic>=0.40.0",
     "sounddevice>=0.4.7",
     "numpy>=1.26.0",
+    "faster-whisper>=1.0.3",
+    "websockets>=13.0",
 ]
 dev = [
     "pytest>=8.2.0",

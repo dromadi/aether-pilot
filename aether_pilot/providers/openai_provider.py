@@ -42,9 +42,10 @@ class OpenAIProvider(BaseProvider):
         steering_notes: list[str] | None = None,
         custom_instructions: str = "",
         allow_shell: bool = False,
+        mcp_tools_doc: str = "",
     ) -> AgentPlan:
         self._require_key()
-        system_prompt = build_system_prompt(custom_instructions, allow_shell)
+        system_prompt = build_system_prompt(custom_instructions, allow_shell, mcp_tools_doc)
         user_prompt = build_user_prompt(
             goal=goal,
             history=history,

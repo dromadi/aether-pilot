@@ -124,6 +124,12 @@ class AetherDesktopApp:
 
     def _on_agent_event(self, event: AgentEvent) -> None:
         prefix = f"[Step {event.step}] " if event.step > 0 else ""
+        if event.kind == EventKind.CONFIRM_REQUEST and "preview_x" in event.metadata:
+            self.overlay.set_pending_target(
+                int(event.metadata["preview_x"]),
+                int(event.metadata["preview_y"]),
+                str(event.metadata.get("preview_label", "")),
+            )
         if event.kind == EventKind.ERROR:
             self.hud.set_status(f"Error: {event.message}", event.state)
         else:
@@ -139,6 +145,7 @@ class AetherDesktopApp:
             self._confirm_future = None
 
     def _on_confirm_responded(self, allowed: bool) -> None:
+        self.overlay.clear_pending_target()
         if self._confirm_future is not None and not self._confirm_future.done():
             self._loop.call_soon_threadsafe(self._confirm_future.set_result, allowed)
 
@@ -148,7 +155,7 @@ class AetherDesktopApp:
             self.agent.steer(text)
             return
 
-        if not self.config.active_api_key():
+        if self.config.requires_api_key() and not self.config.active_api_key():
             self.hud.set_status(
                 f"No API key configured for '{self.config.provider.value}'. Open Settings to add one."
             )

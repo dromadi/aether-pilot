@@ -23,16 +23,23 @@ class StepHistoryItem:
 def build_system_prompt(
     custom_instructions: str = "",
     allow_shell: bool = False,
+    mcp_tools_doc: str = "",
 ) -> str:
     shell_doc = (
         '- {"type": "run_shell", "command": "...", "reason": "..."}  # Fast shell command when quicker than clicking\n'
         if allow_shell
         else ""
     )
+    mcp_doc = (
+        '- {"type": "call_mcp", "server": "<server>", "tool": "<tool>", "arguments": {...}}  # Call connected MCP tool\n'
+        if mcp_tools_doc.strip()
+        else ""
+    )
+    mcp_section = f"\nCONNECTED MCP TOOLS:\n{mcp_tools_doc.strip()}\n" if mcp_tools_doc.strip() else ""
     extra = f"\nUser custom instructions:\n{custom_instructions.strip()}\n" if custom_instructions.strip() else ""
 
-    return f"""You are Aether Pilot, a fast, accurate real-time desktop computer-use agent.
-You see the user's live desktop screen and control their mouse, keyboard, and transparent screen overlay to complete their goal.
+    return f"""You are Aether Pilot, a fast, accurate real-time desktop & mobile computer-use agent.
+You see the user's live screen and control their input, overlay, and tools to complete their goal.
 
 COORDINATE SYSTEM:
 - All (x, y) coordinates are normalized integers from 0 to 1000.
@@ -52,7 +59,7 @@ AVAILABLE ACTIONS (return 1 to 3 cohesive actions per step):
 - {{"type": "wait", "seconds": 1.0, "reason": "Waiting for page to load"}}
 - {{"type": "annotate", "kind": "box"|"pointer"|"note", "x": 500, "y": 300, "width": 160, "height": 60, "text": "Guidance", "color": "#38BDF8"}}
 - {{"type": "clear_annotations"}}
-{shell_doc}- {{"type": "ask_user", "question": "Ask when credentials, choice, or confirmation is needed"}}
+{shell_doc}{mcp_doc}- {{"type": "ask_user", "question": "Ask when credentials, choice, or confirmation is needed"}}
 - {{"type": "done", "summary": "Short summary of what was completed"}}
 
 RULES:
@@ -63,7 +70,7 @@ RULES:
 4. If the user asks you to point something out or explain the screen without clicking, use "annotate" + "done".
 5. Never invent passwords, payment details, or private data — use "ask_user" instead.
 6. When the goal is visibly achieved on screen, emit {{"type": "done", "summary": "..."}}.
-{extra}""".strip()
+{mcp_section}{extra}""".strip()
 
 
 def build_user_prompt(
@@ -161,5 +168,6 @@ class BaseProvider(ABC):
         steering_notes: list[str] | None = None,
         custom_instructions: str = "",
         allow_shell: bool = False,
+        mcp_tools_doc: str = "",
     ) -> AgentPlan:
         """Analyze the current screenshot and return the next AgentPlan."""

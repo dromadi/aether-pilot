@@ -8,13 +8,20 @@ import sys
 
 from aether_pilot import __app_name__, __version__
 from aether_pilot.agent import AetherAgent, AgentEvent
-from aether_pilot.config import ActionSpeed, AetherConfig, DEFAULT_MODELS, ProviderName
+from aether_pilot.config import (
+    ActionSpeed,
+    AetherConfig,
+    DEFAULT_MODELS,
+    ProviderName,
+    STTBackend,
+    TargetMode,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aether-pilot",
-        description="Aether Pilot — Open-source real-time voice & vision desktop computer-use agent.",
+        description="Aether Pilot — Open-source real-time voice & vision desktop/Android computer-use agent.",
     )
     parser.add_argument("--version", action="version", version=f"{__app_name__} {__version__}")
     parser.add_argument(
@@ -25,13 +32,33 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--provider",
         choices=[p.value for p in ProviderName],
-        help="Override AI provider (gemini, openai, anthropic, openrouter).",
+        help="Override AI provider (gemini, openai, anthropic, openrouter, ollama).",
     )
     parser.add_argument("--model", help="Override model ID.")
     parser.add_argument(
         "--speed",
         choices=[s.value for s in ActionSpeed],
         help="Override action speed (deliberate, balanced, fast).",
+    )
+    parser.add_argument(
+        "--android",
+        action="store_true",
+        help="Control a connected Android phone via ADB instead of the local desktop.",
+    )
+    parser.add_argument(
+        "--android-serial",
+        default="",
+        help="Optional ADB device serial when using --android.",
+    )
+    parser.add_argument(
+        "--click-approval",
+        action="store_true",
+        help="Enable Strict Click Approval Mode (confirm every click before execution).",
+    )
+    parser.add_argument(
+        "--stt",
+        choices=[s.value for s in STTBackend],
+        help="Override voice STT backend (auto, local_whisper, gemini, openai).",
     )
     return parser
 
@@ -63,6 +90,14 @@ def main(argv: list[str] | None = None) -> int:
         config.model = args.model
     if args.speed:
         config.action_speed = ActionSpeed(args.speed)
+    if args.android:
+        config.target_mode = TargetMode.ANDROID
+        if args.android_serial:
+            config.android_serial = args.android_serial
+    if args.click_approval:
+        config.click_approval_mode = True
+    if args.stt:
+        config.stt_backend = STTBackend(args.stt)
 
     if args.cli:
         return asyncio.run(_run_cli(args.cli, config))
