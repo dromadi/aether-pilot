@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aether-pilot"
+version = "0.1.0"
+description = "Open-source real-time voice & vision desktop computer-use agent with multi-provider AI and transparent on-screen overlay."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "dromadi" }
+]
+keywords = ["ai", "agent", "computer-use", "desktop", "voice", "vision", "overlay", "gemini", "openai", "anthropic", "openrouter"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.1",
+    "httpx>=0.27.0",
+    "Pillow>=10.3.0",
+    "mss>=9.0.1",
+    "pyautogui>=0.9.54",
+    "pynput>=1.7.7",
+    "PySide6>=6.7.0",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0.0"]
+openai = ["openai>=1.50.0"]
+anthropic = ["anthropic>=0.40.0"]
+voice = ["sounddevice>=0.4.7", "numpy>=1.26.0"]
+all = [
+    "google-genai>=1.0.0",
+    "openai>=1.50.0",
+    "anthropic>=0.40.0",
+    "sounddevice>=0.4.7",
+    "numpy>=1.26.0",
+]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.7",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+aether-pilot = "aether_pilot.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["aether_pilot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

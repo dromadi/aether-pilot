@@ -1,0 +1,286 @@
+"""Floating Jarvis-style command HUD for Aether Pilot."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from aether_pilot.agent import AgentState
+from aether_pilot.config import ActionSpeed, AetherConfig
+
+
+_HUD_STYLESHEET = """
+QWidget#HudCard {
+    background-color: rgba(15, 23, 42, 238);
+    border: 1px solid rgba(56, 189, 248, 120);
+    border-radius: 18px;
+}
+QLineEdit {
+    background-color: rgba(30, 41, 59, 220);
+    color: #F8FAFC;
+    border: 1px solid rgba(148, 163, 184, 70);
+    border-radius: 11px;
+    padding: 8px 12px;
+    font-size: 13px;
+}
+QLineEdit:focus {
+    border: 1px solid #38BDF8;
+}
+QPushButton {
+    background-color: rgba(30, 41, 59, 220);
+    color: #E2E8F0;
+    border: 1px solid rgba(148, 163, 184, 70);
+    border-radius: 10px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton:hover {
+    background-color: rgba(51, 65, 85, 240);
+    border-color: #38BDF8;
+}
+QPushButton#MicActive {
+    background-color: #7C3AED;
+    border-color: #A78BFA;
+    color: #FFFFFF;
+}
+QPushButton#StopBtn {
+    background-color: rgba(220, 38, 38, 210);
+    border-color: #F87171;
+    color: #FFFFFF;
+}
+QPushButton#ApproveBtn {
+    background-color: #059669;
+    border-color: #34D399;
+    color: #FFFFFF;
+}
+QComboBox {
+    background-color: rgba(30, 41, 59, 220);
+    color: #CBD5E1;
+    border: 1px solid rgba(148, 163, 184, 70);
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 11px;
+}
+QLabel#StatusLabel {
+    color: #94A3B8;
+    font-size: 12px;
+}
+QLabel#ProviderBadge {
+    color: #38BDF8;
+    font-size: 11px;
+    font-weight: 700;
+}
+"""
+
+
+class FloatingHUD(QWidget):
+    """Draggable floating command bar at the bottom center of the screen."""
+
+    command_submitted = Signal(str)
+    mic_toggled = Signal()
+    stop_clicked = Signal()
+    pause_toggled = Signal()
+    clear_overlay_clicked = Signal()
+    settings_clicked = Signal()
+    speed_changed = Signal(str)
+    confirm_responded = Signal(bool)
+
+    def __init__(self, config: AetherConfig) -> None:
+        super().__init__()
+        self._drag_pos: QPoint | None = None
+        self._state = AgentState.IDLE
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet(_HUD_STYLESHEET)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+
+        self.card = QWidget(self)
+        self.card.setObjectName("HudCard")
+        outer.addWidget(self.card)
+
+        layout = QVBoxLayout(self.card)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(8)
+
+        # Top row: status orb + provider badge + speed + utility buttons
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+
+        self.orb = QLabel("●")
+        self.orb.setStyleSheet("color: #38BDF8; font-size: 14px;")
+        top_row.addWidget(self.orb)
+
+        self.title_lbl = QLabel("Aether Pilot")
+        self.title_lbl.setStyleSheet("color: #F8FAFC; font-weight: 700; font-size: 12px;")
+        top_row.addWidget(self.title_lbl)
+
+        self.provider_badge = QLabel(f"{config.provider.value} · {config.model}")
+        self.provider_badge.setObjectName("ProviderBadge")
+        top_row.addWidget(self.provider_badge)
+        top_row.addStretch(1)
+
+        self.speed_combo = QComboBox()
+        for sp in ActionSpeed:
+            self.speed_combo.addItem(sp.value.capitalize(), sp.value)
+        idx = self.speed_combo.findData(config.action_speed.value)
+        if idx >= 0:
+            self.speed_combo.setCurrentIndex(idx)
+        self.speed_combo.currentIndexChanged.connect(
+            lambda _: self.speed_changed.emit(str(self.speed_combo.currentData()))
+        )
+        top_row.addWidget(self.speed_combo)
+
+        self.clear_btn = QPushButton("Clear Marks")
+        self.clear_btn.clicked.connect(self.clear_overlay_clicked.emit)
+        top_row.addWidget(self.clear_btn)
+
+        self.settings_btn = QPushButton("Settings")
+        self.settings_btn.clicked.connect(self.settings_clicked.emit)
+        top_row.addWidget(self.settings_btn)
+
+        layout.addLayout(top_row)
+
+        # Middle row: mic + text input + run/pause/stop
+        input_row = QHBoxLayout()
+        input_row.setSpacing(8)
+
+        self.mic_btn = QPushButton("Mic")
+        self.mic_btn.setToolTip("Toggle live voice command")
+        self.mic_btn.clicked.connect(self.mic_toggled.emit)
+        input_row.addWidget(self.mic_btn)
+
+        self.input_box = QLineEdit()
+        self.input_box.setPlaceholderText("Tell Aether Pilot what to do (or steer mid-task)...")
+        self.input_box.returnPressed.connect(self._on_submit)
+        input_row.addWidget(self.input_box, stretch=1)
+
+        self.send_btn = QPushButton("Go")
+        self.send_btn.clicked.connect(self._on_submit)
+        input_row.addWidget(self.send_btn)
+
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setVisible(False)
+        self.pause_btn.clicked.connect(self.pause_toggled.emit)
+        input_row.addWidget(self.pause_btn)
+
+        self.stop_btn = QPushButton("Stop (2×Esc)")
+        self.stop_btn.setObjectName("StopBtn")
+        self.stop_btn.setVisible(False)
+        self.stop_btn.clicked.connect(self.stop_clicked.emit)
+        input_row.addWidget(self.stop_btn)
+
+        layout.addLayout(input_row)
+
+        # Confirmation banner (hidden unless a risky action needs approval)
+        self.confirm_bar = QWidget()
+        confirm_layout = QHBoxLayout(self.confirm_bar)
+        confirm_layout.setContentsMargins(0, 2, 0, 0)
+        self.confirm_lbl = QLabel("")
+        self.confirm_lbl.setStyleSheet("color: #FBBF24; font-size: 12px; font-weight: 600;")
+        confirm_layout.addWidget(self.confirm_lbl, stretch=1)
+
+        approve_btn = QPushButton("Allow")
+        approve_btn.setObjectName("ApproveBtn")
+        approve_btn.clicked.connect(lambda: self._resolve_confirm(True))
+        confirm_layout.addWidget(approve_btn)
+
+        deny_btn = QPushButton("Deny")
+        deny_btn.setObjectName("StopBtn")
+        deny_btn.clicked.connect(lambda: self._resolve_confirm(False))
+        confirm_layout.addWidget(deny_btn)
+
+        self.confirm_bar.setVisible(False)
+        layout.addWidget(self.confirm_bar)
+
+        # Bottom status line
+        self.status_lbl = QLabel("Ready — press Ctrl+Shift+Space to toggle, double-Esc to emergency stop.")
+        self.status_lbl.setObjectName("StatusLabel")
+        self.status_lbl.setWordWrap(True)
+        layout.addWidget(self.status_lbl)
+
+        self.setFixedWidth(720)
+        self._position_bottom_center()
+
+    def _position_bottom_center(self) -> None:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        self.adjustSize()
+        x = geo.left() + (geo.width() - self.width()) // 2
+        y = geo.bottom() - self.height() - 28
+        self.move(x, y)
+
+    def _on_submit(self) -> None:
+        text = self.input_box.text().strip()
+        if text:
+            self.input_box.clear()
+            self.command_submitted.emit(text)
+
+    def _resolve_confirm(self, allowed: bool) -> None:
+        self.confirm_bar.setVisible(False)
+        self.confirm_responded.emit(allowed)
+
+    def update_provider_badge(self, config: AetherConfig) -> None:
+        self.provider_badge.setText(f"{config.provider.value} · {config.model}")
+
+    def set_mic_active(self, active: bool) -> None:
+        self.mic_btn.setObjectName("MicActive" if active else "")
+        self.mic_btn.setText("Listening..." if active else "Mic")
+        self.mic_btn.style().unpolish(self.mic_btn)
+        self.mic_btn.style().polish(self.mic_btn)
+
+    def set_status(self, message: str, state: AgentState | None = None) -> None:
+        self.status_lbl.setText(message)
+        if state is not None:
+            self._state = state
+            active = state in (AgentState.RUNNING, AgentState.PAUSED, AgentState.WAITING_CONFIRMATION)
+            self.stop_btn.setVisible(active)
+            self.pause_btn.setVisible(active)
+            self.pause_btn.setText("Resume" if state == AgentState.PAUSED else "Pause")
+
+            orb_colors = {
+                AgentState.IDLE: "#38BDF8",
+                AgentState.RUNNING: "#10B981",
+                AgentState.PAUSED: "#F59E0B",
+                AgentState.WAITING_CONFIRMATION: "#F59E0B",
+                AgentState.WAITING_USER: "#A78BFA",
+            }
+            self.orb.setStyleSheet(f"color: {orb_colors[state]}; font-size: 14px;")
+
+    def show_confirmation(self, reason: str) -> None:
+        self.confirm_lbl.setText(f"Review required: {reason}")
+        self.confirm_bar.setVisible(True)
+        self.adjustSize()
+
+    # Allow dragging the frameless HUD anywhere on screen
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_pos = None
+        event.accept()
