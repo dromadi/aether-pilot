@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -242,6 +243,8 @@ _DOM_INDEX_JS = r"""
 class BrowserCDPBridge:
     """Async Chrome DevTools Protocol client for zero-mouse-hijack browser automation."""
 
+    LAUNCH_TIMEOUT = 30.0
+
     def __init__(self, host: str = "127.0.0.1", port: int = 9222) -> None:
         self.host, self.port = validate_cdp_endpoint(host, port)
         self._proc: Optional[subprocess.Popen] = None
@@ -307,15 +310,17 @@ class BrowserCDPBridge:
             env=sanitized_env,
         )
 
-        # Poll up to 6 seconds for the CDP HTTP endpoint to become ready
-        for _ in range(20):
+        # A first start with a new profile can take over 10 seconds on a slow machine
+        deadline = time.monotonic() + self.LAUNCH_TIMEOUT
+        while time.monotonic() < deadline:
             await asyncio.sleep(0.3)
             ws_url = await self.probe_active_page_ws(timeout=0.5)
             if ws_url:
                 return ws_url
 
         raise BrowserBridgeError(
-            f"Launched {Path(binary).name}, but CDP port {self.port} did not respond within 6s."
+            f"Launched {Path(binary).name}, but CDP port {self.port} did not respond within "
+            f"{self.LAUNCH_TIMEOUT:.0f}s."
         )
 
     async def _eval_js(self, expression: str, ws_url: Optional[str] = None) -> Any:

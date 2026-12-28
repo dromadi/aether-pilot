@@ -401,6 +401,28 @@ def test_silence_is_not_transcribed(desktop, monkeypatch):
 # --- Real browser ---------------------------------------------------------------
 
 
+async def test_a_browser_that_starts_slowly_is_waited_for(monkeypatch, tmp_path):
+    from aether_pilot import browser_bridge as module
+
+    now = 0.0
+    bridge = BrowserCDPBridge()
+
+    async def probe(timeout=0):
+        return "ws://ready" if now > 12 else None
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(bridge, "probe_active_page_ws", probe)
+    monkeypatch.setattr(module, "find_chromium_binary", lambda: "browser")
+    monkeypatch.setattr(module.subprocess, "Popen", MagicMock())
+    monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
+    assert await bridge.launch_browser() == "ws://ready"
+
+
 @pytest.mark.skipif(not shutil.which("chromium"), reason="needs a chromium binary")
 async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
     import subprocess
@@ -416,9 +438,9 @@ async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
     )
     try:
         bridge = BrowserCDPBridge(port=9377)
-        for _ in range(50):
-            if await bridge.probe_active_page_ws():
-                break
+        deadline = time.monotonic() + 60
+        while not await bridge.probe_active_page_ws(timeout=2):
+            assert time.monotonic() < deadline, "chromium did not start"
             await asyncio.sleep(0.2)
         await bridge.type_dom("halo", selector="#a", press_enter=True)
         assert await bridge._eval_js("n") == 1
