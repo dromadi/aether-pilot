@@ -27,7 +27,7 @@ from aether_pilot.doctor import format_doctor_report, run_doctor_checks
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aether-pilot",
-        description="Aether Pilot v2.0 — Real-time voice, vision, Native Accessibility & Browser CDP agent.",
+        description=f"{__app_name__} v{__version__} — Real-time voice, vision, Native Accessibility & Browser CDP agent.",
     )
     parser.add_argument("--version", action="version", version=f"{__app_name__} {__version__}")
     parser.add_argument(

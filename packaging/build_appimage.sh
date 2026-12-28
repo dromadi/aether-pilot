@@ -5,14 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-python3 -m build_tools.build_binary --onedir-linux
+PYTHON_BIN="${PYTHON:-$(command -v python || command -v python3)}"
+"${PYTHON_BIN}" "${SCRIPT_DIR}/build_binary.py" --onedir-linux
 
 APP_DIR="${REPO_ROOT}/AppDir"
 rm -rf "${APP_DIR}"
 mkdir -p "${APP_DIR}/usr/bin"
 
 cp -r "${REPO_ROOT}/dist/AetherPilot/." "${APP_DIR}/usr/bin/"
+ln -sf AetherPilot "${APP_DIR}/usr/bin/aether-pilot"
 cp "${SCRIPT_DIR}/assets/icon.png" "${APP_DIR}/aether-pilot.png"
+ln -sf aether-pilot.png "${APP_DIR}/.DirIcon"
 
 cat > "${APP_DIR}/aether-pilot.desktop" <<'EOF'
 [Desktop Entry]
@@ -21,7 +24,7 @@ Name=Aether Pilot
 Comment=Open-source real-time voice, vision, Accessibility & Browser CDP AI agent
 Exec=aether-pilot
 Icon=aether-pilot
-Categories=Utility;Development;
+Categories=Utility;
 Terminal=false
 EOF
 

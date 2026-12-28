@@ -6,6 +6,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,13 +14,17 @@ import httpx
 import pytest
 from PIL import Image
 
-from aether_pilot.config import AetherConfig, ProviderName
-from aether_pilot.onboarding_probe import verify_provider_connection_async
-from aether_pilot.platform_utils import is_frozen_app, windows_no_window_kwargs
-from build_tools.build_binary import build_pyinstaller_args, patch_macos_info_plist
-from build_tools.generate_icons import generate_icons
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PKG_SCRIPTS_DIR = REPO_ROOT / "packaging"
+if str(PKG_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(PKG_SCRIPTS_DIR))
+
+from build_binary import build_pyinstaller_args, patch_macos_info_plist  # noqa: E402
+from generate_icons import generate_icons  # noqa: E402
+
+from aether_pilot.config import AetherConfig, ProviderName  # noqa: E402
+from aether_pilot.onboarding_probe import verify_provider_connection_async  # noqa: E402
+from aether_pilot.platform_utils import is_frozen_app, windows_no_window_kwargs  # noqa: E402
 
 
 def test_config_needs_onboarding_states(monkeypatch: pytest.MonkeyPatch):
@@ -139,6 +144,7 @@ def test_build_pyinstaller_args_and_macos_plist(tmp_path: Path):
     assert "--windowed" in win_args
     assert "AetherPilot-Windows-x64" in win_args
     assert str(assets / "icon.ico") in win_args
+    assert "pynput" in win_args
 
     mac_args = build_pyinstaller_args("darwin", entry, assets)
     assert "--onedir" in mac_args
@@ -182,29 +188,71 @@ def test_platform_utils_frozen_and_windows_kwargs():
         assert windows_no_window_kwargs() == {}
 
 
-def _find_bash() -> str | None:
-    if os.name != "nt":
-        return shutil.which("bash")
-    # Bare `bash` on Windows can resolve to the WSL launcher, which fails without a distro
-    git_bash = Path(os.getenv("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
-    return str(git_bash) if git_bash.exists() else None
+def test_pypi_packaging_not_shadowed_from_repo_root():
+    """Ensure ./packaging directory never shadows PyPI's `packaging` module (used by PyInstaller)."""
+    assert not (PKG_SCRIPTS_DIR / "__init__.py").exists()
+    proc = subprocess.run(
+        [sys.executable, "-c", "import packaging.requirements, packaging.version"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"PyPI packaging shadowed in repo root: {proc.stderr}"
+
+
+def _find_working_bash() -> str | None:
+    """Return a functional bash executable, skipping Windows System32 WSL stubs."""
+    candidates: list[str] = []
+    if os.name == "nt":
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            base = os.environ.get(env_key)
+            if base:
+                candidates.append(str(Path(base) / "Git" / "bin" / "bash.exe"))
+                candidates.append(str(Path(base) / "Git" / "usr" / "bin" / "bash.exe"))
+        which_bash = shutil.which("bash")
+        if which_bash and "system32" not in which_bash.lower():
+            candidates.append(which_bash)
+    else:
+        which_bash = shutil.which("bash")
+        if which_bash:
+            candidates.append(which_bash)
+
+    for candidate in candidates:
+        if not Path(candidate).exists():
+            continue
+        try:
+            probe = subprocess.run(
+                [candidate, "--version"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if probe.returncode == 0:
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def test_shell_scripts_syntax_valid():
-    bash = _find_bash()
-    if bash is None:
-        pytest.skip("bash not available")
+    bash_bin = _find_working_bash()
     for rel in (
         "install.sh",
         "AetherPilot-macOS.command",
-        "build_tools/build_appimage.sh",
+        "packaging/build_appimage.sh",
     ):
         script_path = REPO_ROOT / rel
         assert script_path.exists(), f"Missing {rel}"
-        proc = subprocess.run(
-            [bash, "-n", str(script_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, f"bash -n failed for {rel}: {proc.stderr}"
+        raw_bytes = script_path.read_bytes()
+        assert raw_bytes.startswith(b"#!/usr/bin/env bash"), f"Invalid shebang in {rel}"
+        if bash_bin is not None:
+            normalized = raw_bytes.replace(b"\r\n", b"\n")
+            proc = subprocess.run(
+                [bash_bin, "-n"],
+                input=normalized,
+                capture_output=True,
+                check=False,
+            )
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            assert proc.returncode == 0, f"bash -n failed for {rel}: {stderr}"

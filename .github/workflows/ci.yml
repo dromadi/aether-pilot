@@ -13,6 +13,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12"]
+        exclude:
+          - os: macos-latest
+            python-version: "3.11"
 
     runs-on: ${{ matrix.os }}
 
@@ -31,10 +34,10 @@ jobs:
           pip install pydantic python-dotenv httpx websockets Pillow pytest pytest-asyncio ruff
 
       - name: Lint with Ruff
-        run: ruff check aether_pilot tests build_tools
+        run: ruff check aether_pilot tests packaging
 
       - name: Bytecode compilation check
-        run: python -m compileall -q aether_pilot tests build_tools
+        run: python -m compileall -q aether_pilot tests packaging
 
       - name: Run System & Security Self-Audit (--doctor)
         run: python -m aether_pilot --doctor

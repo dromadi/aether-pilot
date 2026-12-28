@@ -336,8 +336,3 @@ def test_powershell_installer_is_ascii():
     # Windows PowerShell 5.1 reads BOM-less files as ANSI, where an em dash ends a string
     text = (Path(__file__).resolve().parent.parent / "install.ps1").read_bytes()
     assert text.isascii()
-
-
-def test_repo_does_not_shadow_pypi_packaging():
-    # A top-level `packaging/` directory hides the PyPI module PyInstaller imports
-    assert not (Path(__file__).resolve().parent.parent / "packaging").exists()

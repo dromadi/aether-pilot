@@ -10,12 +10,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+_PKG_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _PKG_DIR.parent
+for _path_entry in (str(_REPO_ROOT), str(_PKG_DIR)):
+    if _path_entry not in sys.path:
+        sys.path.insert(0, _path_entry)
+
+from generate_icons import generate_icons  # noqa: E402
 
 from aether_pilot import __version__  # noqa: E402
-from build_tools.generate_icons import generate_icons  # noqa: E402
 
 EXCLUDED_MODULES: list[str] = [
     "PySide6.QtWebEngineCore",
@@ -84,6 +87,8 @@ def build_pyinstaller_args(
         else:
             args.extend(["--onedir", "--name", "AetherPilot"])
 
+    for pkg in ("aether_pilot", "pynput"):
+        args.extend(["--collect-submodules", pkg])
     for mod in HIDDEN_IMPORTS:
         args.extend(["--hidden-import", mod])
     for mod in EXCLUDED_MODULES:
@@ -152,7 +157,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--onedir-linux",
         action="store_true",
-        help="Build Linux as --onedir (used by build_tools/build_appimage.sh).",
+        help="Build Linux as --onedir (used by packaging/build_appimage.sh).",
     )
     parser.add_argument(
         "--dry-run",
@@ -178,7 +183,20 @@ def main(argv: list[str] | None = None) -> int:
         assets_dir=assets_dir,
         onefile_linux=not args.onedir_linux,
     )
-    cmd = [sys.executable, "-m", "PyInstaller", *pyinstaller_args]
+    py_flags = ["-P"] if sys.version_info >= (3, 11) else []
+    spec_dir = repo_root / "build"
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        sys.executable,
+        *py_flags,
+        "-m",
+        "PyInstaller",
+        "--paths",
+        str(repo_root),
+        "--specpath",
+        str(spec_dir),
+        *pyinstaller_args,
+    ]
     print("PyInstaller command:", " ".join(cmd))
 
     if args.dry_run:

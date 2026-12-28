@@ -172,8 +172,10 @@ def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
 
 
 def format_doctor_report(checks: list[CheckResult]) -> str:
+    from aether_pilot import __app_name__, __version__
+
     icons = {"OK": "[OK]  ", "WARN": "[WARN]", "INFO": "[INFO]"}
-    lines = ["=== Aether Pilot v2.0 System & Security Audit ==="]
+    lines = [f"=== {__app_name__} v{__version__} System & Security Audit ==="]
     for item in checks:
         tag = icons.get(item.status, "[INFO]")
         lines.append(f"{tag} {item.name:<22} {item.detail}")
