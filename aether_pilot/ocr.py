@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from aether_pilot.platform_utils import windows_no_window_kwargs
+
 
 @dataclass(frozen=True)
 class OCRTextElement:
@@ -103,6 +105,7 @@ def extract_screen_ocr(jpeg_bytes: bytes, max_items: int = 45) -> list[OCRTextEl
             text=True,
             timeout=5,
             check=False,
+            **windows_no_window_kwargs(),
         )
         if proc.returncode != 0 or not proc.stdout:
             return []

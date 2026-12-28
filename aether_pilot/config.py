@@ -153,6 +153,7 @@ class AetherConfig(BaseModel):
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
 
     # UI, voice STT & Jarvis TTS settings
+    onboarding_completed: bool = False
     toggle_hotkey: str = "<ctrl>+<shift>+<space>"
     show_overlay_annotations: bool = True
     stt_backend: STTBackend = STTBackend.AUTO
@@ -187,6 +188,13 @@ class AetherConfig(BaseModel):
     def requires_api_key(self, provider: Optional[ProviderName] = None) -> bool:
         target = provider or self.provider
         return target != ProviderName.OLLAMA
+
+    def needs_onboarding(self) -> bool:
+        return (
+            not self.onboarding_completed
+            and self.requires_api_key()
+            and not bool(self.active_api_key())
+        )
 
     def speed_profile(self) -> dict[str, float]:
         """Return cursor duration and post-action pause for the active speed."""
@@ -224,6 +232,7 @@ class AetherConfig(BaseModel):
     def load(cls, path: Optional[Path] = None, load_env: bool = True) -> AetherConfig:
         if load_env:
             load_dotenv(override=False)
+            load_dotenv(Path.home() / ".aether-pilot" / ".env", override=False)
 
         data: dict = {}
         target = path or default_config_path()

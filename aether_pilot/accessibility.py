@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from aether_pilot.android import _adb_base, validate_android_serial
+from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.screen import MonitorBounds
 
 
@@ -240,6 +241,7 @@ def capture_android_accessibility(
             text=True,
             timeout=6,
             check=False,
+            **windows_no_window_kwargs(),
         )
         xml_out = proc.stdout or ""
         if "<hierarchy" not in xml_out:
@@ -249,6 +251,7 @@ def capture_android_accessibility(
                 capture_output=True,
                 timeout=6,
                 check=False,
+                **windows_no_window_kwargs(),
             )
             cat_proc = subprocess.run(
                 _adb_base(valid_serial) + ["exec-out", "cat", "/sdcard/aether_uidump.xml"],
@@ -256,6 +259,7 @@ def capture_android_accessibility(
                 text=True,
                 timeout=5,
                 check=False,
+                **windows_no_window_kwargs(),
             )
             xml_out = cat_proc.stdout or ""
     except Exception:
@@ -414,6 +418,7 @@ foreach ($el in $all) {
             text=True,
             timeout=5,
             check=False,
+            **windows_no_window_kwargs(),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return UIElementSnapshot(source="windows-dotnet-uia")

@@ -12,3 +12,10 @@ venv/
 .DS_Store
 Thumbs.db
 *.log
+packaging/assets/*.png
+packaging/assets/*.ico
+packaging/assets/*.icns
+packaging/assets/*.iconset/
+AppDir/
+*.AppImage
+*.dmg

@@ -13,6 +13,7 @@ from typing import Optional
 
 from PIL import Image
 
+from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.screen import MonitorBounds, ScreenCapture, ScreenFrame
 
 
@@ -91,7 +92,13 @@ class AndroidScreenCapture(ScreenCapture):
     def capture(self) -> ScreenFrame:
         cmd = _adb_base(self.serial) + ["exec-out", "screencap", "-p"]
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=15,
+                check=False,
+                **windows_no_window_kwargs(),
+            )
         except FileNotFoundError as exc:
             raise AndroidADBError(
                 "Android 'adb' binary not found on PATH. Install Android Platform Tools."
@@ -115,7 +122,14 @@ class AndroidInputBackend:
 
     def _run_shell(self, *args: str) -> None:
         cmd = _adb_base(self.serial) + ["shell", *args]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            **windows_no_window_kwargs(),
+        )
         if proc.returncode != 0:
             raise AndroidADBError(f"ADB command failed ({' '.join(args)}): {proc.stderr.strip()}")
 

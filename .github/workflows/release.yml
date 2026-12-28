@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: AetherPilot-Windows-x64.exe
+            asset_path: dist/AetherPilot-Windows-x64.exe
+          - os: macos-latest
+            artifact: AetherPilot-macOS.dmg
+            asset_path: dist/AetherPilot-macOS.dmg
+          - os: ubuntu-latest
+            artifact: AetherPilot-Linux-x86_64.AppImage
+            asset_path: dist/AetherPilot-Linux-x86_64.AppImage
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install . pyinstaller
+
+      - name: Build Windows/macOS installer bundle
+        if: runner.os != 'Linux'
+        run: python packaging/build_binary.py
+
+      - name: Build Linux AppImage
+        if: runner.os == 'Linux'
+        run: bash packaging/build_appimage.sh
+
+      - name: Verify built artifact exists
+        shell: bash
+        run: |
+          test -f "${{ matrix.asset_path }}"
+          ls -lh "${{ matrix.asset_path }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.asset_path }}
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

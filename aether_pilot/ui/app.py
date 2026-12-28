@@ -7,7 +7,7 @@ import sys
 import threading
 from typing import Optional
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -18,6 +18,7 @@ from aether_pilot.executor import ActionExecutor
 from aether_pilot.safety import DoubleEscDetector
 from aether_pilot.screen import MonitorBounds
 from aether_pilot.ui.hud import FloatingHUD
+from aether_pilot.ui.onboarding import OnboardingWizard
 from aether_pilot.ui.overlay import ScreenOverlay
 from aether_pilot.ui.settings_dialog import SettingsDialog
 from aether_pilot.voice import VoiceError, VoiceRecorder, transcribe_audio
@@ -55,9 +56,15 @@ def _create_orb_icon() -> QIcon:
 class AetherDesktopApp:
     """Main desktop application lifecycle manager with System Tray & clean shutdown."""
 
-    def __init__(self, config: Optional[AetherConfig] = None, live_mode: bool = False) -> None:
+    def __init__(
+        self,
+        config: Optional[AetherConfig] = None,
+        live_mode: bool = False,
+        force_onboarding: bool = False,
+    ) -> None:
         self.config = config or AetherConfig.load()
         self.live_mode = live_mode
+        self.force_onboarding = force_onboarding
         self.qt_app = QApplication.instance() or QApplication(sys.argv)
         self.qt_app.setQuitOnLastWindowClosed(False)
         self.icon = _create_orb_icon()
@@ -144,6 +151,10 @@ class AetherDesktopApp:
         clear_act = QAction("Clear Screen Marks", menu)
         clear_act.triggered.connect(self.overlay.clear_annotations)
         menu.addAction(clear_act)
+
+        wizard_act = QAction("Setup Wizard...", menu)
+        wizard_act.triggered.connect(self._open_onboarding)
+        menu.addAction(wizard_act)
 
         settings_act = QAction("Settings...", menu)
         settings_act.triggered.connect(self._open_settings)
@@ -335,6 +346,18 @@ class AetherDesktopApp:
         self.config.action_speed = ActionSpeed(speed_val)
         self.config.save()
 
+    def _open_onboarding(self) -> None:
+        dlg = OnboardingWizard(self.config, parent=self.hud)
+        if dlg.exec():
+            self.config = dlg.result_config()
+            self.config.save()
+            self.double_esc.window_seconds = self.config.double_esc_window_seconds
+            self.agent.reload_config(self.config)
+            self.hud.sync_from_config(self.config)
+            self.hud.set_status(
+                f"Setup complete ({self.config.provider.value} · {self.config.model})."
+            )
+
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self.config, parent=self.hud)
         if dlg.exec():
@@ -380,4 +403,6 @@ class AetherDesktopApp:
     def run(self) -> int:
         self.overlay.show()
         self.hud.show()
+        if self.force_onboarding or self.config.needs_onboarding():
+            QTimer.singleShot(150, self._open_onboarding)
         return self.qt_app.exec()

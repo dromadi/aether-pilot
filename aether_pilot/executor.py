@@ -36,6 +36,7 @@ from aether_pilot.actions import (
     WaitAction,
 )
 from aether_pilot.config import AetherConfig
+from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
 
@@ -109,6 +110,7 @@ def copy_text_to_clipboard(text: str) -> bool:
                 capture_output=True,
                 timeout=3,
                 check=False,
+                **windows_no_window_kwargs(),
             )
             if proc.returncode == 0:
                 return True
@@ -405,6 +407,7 @@ class ActionExecutor:
                     text=True,
                     timeout=30,
                     env=sanitized_env,
+                    **windows_no_window_kwargs(),
                 )
             except subprocess.TimeoutExpired:
                 return ExecutionOutcome(

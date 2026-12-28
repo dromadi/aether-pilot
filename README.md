@@ -1,10 +1,48 @@
-# Aether Pilot v2.0
+# Aether Pilot v2.1
 
-**Beyond Pixels-Only Computer Use** — open-source real-time voice & vision agent powered by a **3-Layer Hybrid Precision Engine** (**Chromium CDP Browser Bridge** + **Native OS / Android UI Accessibility Tree** + **Local OCR & Vision**), built with **Python + PySide6** for **Windows, macOS, Linux, and Android**.
+**1-Click Desktop Installers + Beyond Pixels-Only Computer Use** — open-source real-time voice & vision agent powered by a **3-Layer Hybrid Precision Engine** (**Chromium CDP Browser Bridge** + **Native OS / Android UI Accessibility Tree** + **Local OCR & Vision**), built with **Python + PySide6** for **Windows, macOS, Linux, and Android**.
 
 ---
 
-## Why v2.0 Beats Pixels-Only Agents (like Skydive)
+## 1-Click Install & Download
+
+### Option A: Pre-Built Standalone Installers (No Python Required)
+
+Download directly from [GitHub Releases](https://github.com/dromadi/aether-pilot/releases):
+
+| Platform | File | How to Launch |
+| --- | --- | --- |
+| **Windows (x64)** | `AetherPilot-Windows-x64.exe` | Double-click to launch (no console window) |
+| **macOS** | `AetherPilot-macOS.dmg` | Drag **Aether Pilot** to **Applications** and open |
+| **Linux (x86_64)** | `AetherPilot-Linux-x86_64.AppImage` | `chmod +x` and double-click |
+
+Each release includes `SHA256SUMS.txt` for integrity verification.
+
+### Option B: 1-Command Terminal Installer (Creates OS Icon / Shortcut)
+
+- **Windows (PowerShell)** — creates **Desktop** & **Start Menu** shortcuts:
+  ```powershell
+  irm https://raw.githubusercontent.com/dromadi/aether-pilot/main/install.ps1 | iex
+  ```
+- **macOS / Linux** — installs `~/.local/bin/aether-pilot` & Linux App Launcher entry:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/dromadi/aether-pilot/main/install.sh | bash
+  ```
+
+### Option C: Double-Click Local Launchers (From Repo Checkout)
+
+- **Windows:** double-click `AetherPilot-Windows.bat`
+- **macOS:** double-click `AetherPilot-macOS.command`
+
+On first launch (when no API key is configured), the **1-Click Setup Wizard** opens automatically to pick your AI brain (Gemini, Ollama offline free, OpenAI, Anthropic, or OpenRouter), test connectivity live, inspect system permissions, and toggle Jarvis TTS / Click Approval. Re-open it anytime via **System Tray → Setup Wizard...** or:
+
+```bash
+aether-pilot --onboarding
+```
+
+---
+
+## Why v2.1 Beats Pixels-Only Agents (like Skydive)
 
 1. **Layer 1 — Chromium CDP Live DOM Bridge (`browser_bridge.py`):**
    - Connects directly to Chrome, Edge, Brave, or Chromium via Chrome DevTools Protocol (`127.0.0.1:9222`).
@@ -23,11 +61,11 @@
 - **Two-Way Voice (STT + Jarvis TTS) & Mid-Task Steering:** Speak via **Local Offline Whisper**, **Gemini Audio**, or **OpenAI Whisper**; hear concise **Jarvis Voice Replies** (`--tts system`) with instant barge-in cancellation.
 - **Desktop + Android ADB Pilot + MCP Bridge:** Drive desktop apps, Android phones (`--android`), and stdio **Model Context Protocol** tools.
 - **Transparent Overlay, System Tray & Live Telemetry HUD:** Click ripples, drag trajectory arrows, amber **Click Approval target crosshairs**, 1-click **Browser** launcher, and collapsible Live Activity & Latency Drawer.
-- **Hardened Security (`0600` Config & Redacted Audit Log):** Atomic owner-only permissions, child process API-key scrubbing, ADB shell sanitization, URL scheme guards (`javascript:`/`file:` blocked), Double-`Esc` stop, and Mouse Takeover auto-pause.
+- **Hardened Security (`0600` Config & Redacted Audit Log):** Atomic owner-only permissions, child process API-key scrubbing, ADB shell sanitization, URL scheme guards (`javascript:`/`file:` blocked), Windows `CREATE_NO_WINDOW` subprocess hardening, Double-`Esc` stop, and Mouse Takeover auto-pause.
 
 ---
 
-## Quick Start
+## Developer Quick Start
 
 ```bash
 git clone https://github.com/dromadi/aether-pilot.git
@@ -51,6 +89,10 @@ aether-pilot --android --cli "Open Settings and check Wi-Fi status"
 
 # 5. Run 100% offline & free with Ollama + Local Whisper
 aether-pilot --provider ollama --model qwen2.5vl:7b --stt local_whisper
+
+# 6. Build standalone binary locally
+pip install -e ".[packaging]"
+python packaging/build_binary.py
 ```
 
 ---
@@ -61,10 +103,12 @@ aether-pilot --provider ollama --model qwen2.5vl:7b --stt local_whisper
 aether_pilot/
 ├── accessibility.py     # Native UI Accessibility Tree (Windows UIA, macOS AX, Linux AT-SPI, Android XML)
 ├── browser_bridge.py    # Chromium CDP Live DOM Bridge (zero-mouse-hijack click, React/Vue type & read)
+├── onboarding_probe.py  # Headless AI provider & Ollama connectivity verifier for Setup Wizard
+├── platform_utils.py    # Frozen-binary detection & Windows CREATE_NO_WINDOW subprocess helper
 ├── actions.py           # Typed PilotAction schema (Browser CDP, Accessibility #id, Vision, MCP, Shell)
 ├── safety.py            # Multi-layer guardrails with ground-truth OS/DOM label & URL scheme verification
 ├── audit_log.py         # Secret redactor, 0600 file guard & append-only JSONL audit trail
-├── config.py            # Atomic 0600 settings for AI providers, CDP, Accessibility, OCR, STT/TTS & MCP
+├── config.py            # Atomic 0600 settings + ~/.aether-pilot/.env loading + onboarding state
 ├── doctor.py            # System health, Accessibility, CDP & security self-audit (--doctor)
 ├── screen.py            # Fast mss capture, Retina/HiDPI scaling & 64-bit perceptual dHash diffing
 ├── ocr.py               # Local screen OCR coordinate grounding (RapidOCR / Tesseract TSV)
@@ -73,16 +117,22 @@ aether_pilot/
 ├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
 ├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
-├── agent.py             # Hybrid v2.0 observe -> ground (CDP+AX+OCR) -> guard -> act loop
+├── agent.py             # Hybrid observe -> ground (CDP+AX+OCR) -> guard -> act loop
 ├── providers/           # Pooled & retried adapters: Gemini, Gemini Live WS, OpenAI, Anthropic, OpenRouter, Ollama
-└── ui/                  # PySide6 ScreenOverlay, FloatingHUD, SystemTray & Tabbed Settings
+└── ui/                  # PySide6 OnboardingWizard, ScreenOverlay, FloatingHUD, SystemTray & Tabbed Settings
+
+packaging/
+├── generate_icons.py    # Pillow orb icon generator (.png, .ico, macOS .icns)
+├── pyinstaller_entry.py # Frozen-bundle entry point with freeze_support()
+├── build_binary.py      # Cross-platform PyInstaller driver, Info.plist patcher & macOS DMG packer
+└── build_appimage.sh    # Linux AppDir + AppImage assembler
 ```
 
 ## Development & Tests
 
 ```bash
 pip install -e ".[dev]"
-ruff check aether_pilot tests
+ruff check aether_pilot tests packaging
 pytest -v
 ```
 

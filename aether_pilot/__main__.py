@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import multiprocessing
 import sys
 
 from aether_pilot import __app_name__, __version__
@@ -33,6 +34,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--doctor",
         action="store_true",
         help="Run system & security self-audit and exit.",
+    )
+    parser.add_argument(
+        "--onboarding",
+        action="store_true",
+        help="Open the 1-Click First-Run Setup Wizard on launch.",
     )
     parser.add_argument(
         "--audit-log",
@@ -224,9 +230,14 @@ def main(argv: list[str] | None = None) -> int:
 
     from aether_pilot.ui.app import AetherDesktopApp
 
-    app = AetherDesktopApp(config=config, live_mode=args.live)
+    app = AetherDesktopApp(
+        config=config,
+        live_mode=args.live,
+        force_onboarding=args.onboarding,
+    )
     return app.run()
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     sys.exit(main())

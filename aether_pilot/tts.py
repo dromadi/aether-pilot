@@ -17,6 +17,7 @@ import threading
 from typing import Optional
 
 from aether_pilot.config import AetherConfig, TTSBackend
+from aether_pilot.platform_utils import windows_no_window_kwargs
 
 
 def is_system_tts_available() -> bool:
@@ -68,6 +69,7 @@ class JarvisSpeaker:
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    **windows_no_window_kwargs(),
                 )
                 with self._lock:
                     self._proc = proc
