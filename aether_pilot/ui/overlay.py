@@ -10,6 +10,7 @@ Draws Skydive-style visual feedback directly on top of any desktop app:
 from __future__ import annotations
 
 import math
+import sys
 import time
 from dataclasses import dataclass
 
@@ -73,6 +74,9 @@ class ScreenOverlay(QWidget):
         self._pending_target: tuple[int, int, str] | None = None
 
         self.sync_screen_geometry()
+        screen = QApplication.primaryScreen()
+        if screen is not None:  # a monitor was connected, removed or rescaled
+            screen.virtualGeometryChanged.connect(lambda _: self.sync_screen_geometry())
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -84,11 +88,40 @@ class ScreenOverlay(QWidget):
             virtual_geo = screen.virtualGeometry()
             self.setGeometry(virtual_geo if not virtual_geo.isEmpty() else screen.geometry())
 
+    def _to_local(self, x: float, y: float) -> tuple[int, int]:
+        """Convert mouse coordinates to this widget's.
+
+        On Windows and Linux the mouse works in physical pixels while Qt draws in scaled ones
+        (a screen keeps its physical origin), so on a 150% display they differ by that factor.
+        """
+        scale, left, top = self._screen_scale(x, y)
+        return (
+            round(left + (x - left) / scale) - self.x(),
+            round(top + (y - top) / scale) - self.y(),
+        )
+
+    @staticmethod
+    def _screen_scale(x: float, y: float) -> tuple[float, int, int]:
+        """(scale, left, top) of the screen that contains a mouse position."""
+        if sys.platform == "darwin":
+            return 1.0, 0, 0  # both use points
+        for screen in QApplication.screens():
+            geo, scale = screen.geometry(), screen.devicePixelRatio()
+            if (
+                0 <= x - geo.left() <= geo.width() * scale
+                and 0 <= y - geo.top() <= geo.height() * scale
+            ):
+                return scale, geo.left(), geo.top()
+        return 1.0, 0, 0
+
     def add_click_ripple(self, x: int, y: int, label: str = "") -> None:
+        x, y = self._to_local(x, y)
         self._ripples.append(_ClickRipple(x=x, y=y, label=label, created_at=time.monotonic()))
         self.update()
 
     def add_drag_trail(self, sx: int, sy: int, ex: int, ey: int, label: str = "") -> None:
+        sx, sy = self._to_local(sx, sy)
+        ex, ey = self._to_local(ex, ey)
         self._drag_trails.append(
             _DragTrail(sx=sx, sy=sy, ex=ex, ey=ey, label=label, created_at=time.monotonic())
         )
@@ -96,7 +129,7 @@ class ScreenOverlay(QWidget):
 
     def set_pending_target(self, x: int, y: int, label: str = "") -> None:
         """Show an amber target crosshair on screen while waiting for Click Approval."""
-        self._pending_target = (x, y, label or "Pending Click")
+        self._pending_target = (*self._to_local(x, y), label or "Pending Click")
         self.update()
 
     def clear_pending_target(self) -> None:
@@ -105,13 +138,15 @@ class ScreenOverlay(QWidget):
 
     def add_annotation(self, action: AnnotateAction, monitor: MonitorBounds) -> None:
         px, py = monitor.norm_to_pixel(action.x, action.y)
-        pw = max(24, round((action.width / 1000.0) * monitor.target_width))
-        ph = max(24, round((action.height / 1000.0) * monitor.target_height))
+        scale = self._screen_scale(px, py)[0]
+        px, py = self._to_local(px, py)
+        pw = max(24, round((action.width / 1000.0) * monitor.target_width / scale))
+        ph = max(24, round((action.height / 1000.0) * monitor.target_height / scale))
         self._annotations.append(
             _ScreenAnnotation(
                 kind=action.kind,
-                x=px - self.x(),
-                y=py - self.y(),
+                x=px,
+                y=py,
                 width=pw,
                 height=ph,
                 text=action.text,
@@ -148,8 +183,8 @@ class ScreenOverlay(QWidget):
         # 0. Draw pending Click Approval crosshair target
         if self._pending_target is not None:
             tx, ty, tlabel = self._pending_target
-            lx = tx - self.x()
-            ly = ty - self.y()
+            lx = tx
+            ly = ty
             amber = QColor("#F59E0B")
             painter.setPen(QPen(amber, 3))
             painter.setBrush(QColor(245, 158, 11, 45))
@@ -162,8 +197,8 @@ class ScreenOverlay(QWidget):
         for trail in self._drag_trails:
             progress = min(1.0, (now - trail.created_at) / trail.duration)
             alpha = int(220 * (1.0 - progress))
-            sx, sy = trail.sx - self.x(), trail.sy - self.y()
-            ex, ey = trail.ex - self.x(), trail.ey - self.y()
+            sx, sy = trail.sx, trail.sy
+            ex, ey = trail.ex, trail.ey
 
             line_col = QColor("#38BDF8")
             line_col.setAlpha(alpha)
@@ -191,8 +226,8 @@ class ScreenOverlay(QWidget):
             progress = min(1.0, (now - ripple.created_at) / ripple.duration)
             alpha = int(230 * (1.0 - progress))
             radius = 12 + progress * 38
-            lx = ripple.x - self.x()
-            ly = ripple.y - self.y()
+            lx = ripple.x
+            ly = ripple.y
 
             ring_color = QColor("#38BDF8")
             ring_color.setAlpha(alpha)

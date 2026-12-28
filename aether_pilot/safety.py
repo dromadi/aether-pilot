@@ -35,6 +35,7 @@ from aether_pilot.actions import (
     RunShellAction,
     TypeAction,
     TypeElementAction,
+    canonical_key,
 )
 from aether_pilot.browser_bridge import BrowserBridgeError, validate_browser_url
 
@@ -58,11 +59,12 @@ _DESTRUCTIVE_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|dd\s+if=|format\s+[a-z]:|format-volume|cipher\s+/w|init\s+[06])\b",
+        r"\b(?:(?:mkfs(?:\.[a-z0-9]+)?|wipefs|format-volume|cipher\s+/w|init\s+[06])\b"
+        r"|dd\s+(?:\w+=\S+\s+)*if=|format\s+[a-z]:(?=\s*(?:/|$)))",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:rd|rmdir)\s+/s\s+/q\s+[a-z]:\\",
+        r"\b(?:rd|rmdir)(?:\s+/[sq]){2}\s+[a-z]:(?:\\|\s|$)",
         re.IGNORECASE,
     ),
     re.compile(
@@ -319,7 +321,7 @@ class SafetyPolicy:
 
         # 7. Risky keyboard shortcuts
         if isinstance(action, HotkeyAction):
-            normalized = frozenset(k.lower().strip() for k in action.keys)
+            normalized = frozenset(canonical_key(k) for k in action.keys)
             if normalized in _RISKY_HOTKEYS:
                 combo = "+".join(action.keys)
                 return SafetyVerdict(

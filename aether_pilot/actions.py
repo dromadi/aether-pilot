@@ -41,6 +41,35 @@ class ActionType(str, Enum):
     DONE = "done"
 
 
+# Other names models use for keys, mapped to one canonical name
+_KEY_ALIASES = {
+    "control": "ctrl",
+    "windows": "win",
+    "del": "delete",
+    "return": "enter",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "arrowleft": "left",
+    "arrowright": "right",
+    "page_up": "pageup",
+    "page_down": "pagedown",
+    "spacebar": "space",
+}
+
+
+def canonical_key(key: str) -> str:
+    name = key.lower().strip()
+    return _KEY_ALIASES.get(name, name)
+
+
+def _split_combo(key: str) -> list[str]:
+    """Split "ctrl+shift+t" into its keys; a lone "+" is the plus key itself."""
+    parts = [part for part in key.split("+") if part.strip()]
+    if key.strip().endswith("+"):
+        parts.append("+")
+    return parts
+
+
 def _clamp_norm(value: int | float) -> int:
     return max(0, min(1000, round(float(value))))
 
@@ -164,6 +193,11 @@ class PressKeyAction(BaseModel):
 class HotkeyAction(BaseModel):
     type: Literal[ActionType.HOTKEY] = ActionType.HOTKEY
     keys: list[str] = Field(..., min_length=1, description="Key combination, e.g. ['ctrl', 'c']")
+
+    @field_validator("keys")
+    @classmethod
+    def split_combos(cls, v: list[str]) -> list[str]:
+        return [part for key in v for part in _split_combo(key)] or v
 
 
 class ScrollAction(BaseModel):
@@ -312,6 +346,8 @@ class AgentPlan(BaseModel):
 def parse_action(raw: dict[str, Any]) -> PilotAction:
     """Parse a raw JSON dictionary into a validated PilotAction."""
     action_type = str(raw.get("type", "")).lower().strip()
+    if action_type == ActionType.PRESS_KEY.value and len(_split_combo(str(raw.get("key", "")))) > 1:
+        return HotkeyAction(keys=[str(raw["key"])])  # "ctrl+c" sent as a single key
     model_map: dict[str, type[BaseModel]] = {
         ActionType.CLICK.value: ClickAction,
         ActionType.DOUBLE_CLICK.value: DoubleClickAction,

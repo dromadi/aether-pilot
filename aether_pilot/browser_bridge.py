@@ -345,7 +345,9 @@ class BrowserCDPBridge:
 
         req_id = 1
         try:
-            async with websockets.connect(ws_url, max_size=8 * 1024 * 1024) as ws:
+            async with websockets.connect(
+                ws_url, max_size=8 * 1024 * 1024, proxy=None  # always this machine
+            ) as ws:
                 await ws.send(json.dumps({"id": req_id, "method": method, "params": params}))
                 while True:
                     raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
@@ -388,7 +390,9 @@ class BrowserCDPBridge:
             await self.launch_browser(start_url=safe_url)
             return f"Launched browser and navigated to {safe_url}"
 
-        await self._cdp_call(ws_url, "Page.navigate", {"url": safe_url})
+        res = await self._cdp_call(ws_url, "Page.navigate", {"url": safe_url})
+        if isinstance(res, dict) and res.get("errorText"):
+            raise BrowserBridgeError(f"Could not open {safe_url}: {res['errorText']}")
         await asyncio.sleep(0.8)
         return f"Navigated browser to {safe_url}"
 
@@ -474,10 +478,11 @@ class BrowserCDPBridge:
           el.dispatchEvent(new Event('input', {{ bubbles: true }}));
           el.dispatchEvent(new Event('change', {{ bubbles: true }}));
           if ({enter_js}) {{
-            const evInit = {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }};
-            el.dispatchEvent(new KeyboardEvent('keydown', evInit));
+            const evInit = {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }};
+            const proceed = el.dispatchEvent(new KeyboardEvent('keydown', evInit));
             el.dispatchEvent(new KeyboardEvent('keyup', evInit));
-            if (el.form && typeof el.form.requestSubmit === 'function') {{
+            // A page that handled Enter itself cancels the event; submitting too would send twice
+            if (proceed && el.form && typeof el.form.requestSubmit === 'function') {{
               try {{ el.form.requestSubmit(); }} catch (e) {{}}
             }}
           }}

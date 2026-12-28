@@ -96,7 +96,9 @@ class SettingsDialog(QDialog):
         self.tts_combo = QComboBox()
         self.tts_combo.addItem("Off (Silent HUD text only)", TTSBackend.OFF.value)
         self.tts_combo.addItem("System Native Voice (Jarvis TTS)", TTSBackend.SYSTEM.value)
-        tts_idx = self.tts_combo.findData(self._config.tts_backend.value)
+        # The "openai" backend from the config file also speaks with the system voice
+        tts_on = self._config.tts_backend != TTSBackend.OFF
+        tts_idx = self.tts_combo.findData((TTSBackend.SYSTEM if tts_on else TTSBackend.OFF).value)
         if tts_idx >= 0:
             self.tts_combo.setCurrentIndex(tts_idx)
         voice_form.addRow("Voice Output (TTS):", self.tts_combo)

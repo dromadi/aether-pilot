@@ -12,6 +12,7 @@ import httpx
 
 from aether_pilot.audit_log import redact_secrets
 from aether_pilot.config import AetherConfig, ProviderName
+from aether_pilot.platform_utils import is_loopback_url
 
 
 async def verify_provider_connection_async(
@@ -27,7 +28,10 @@ async def verify_provider_connection_async(
         return False, f"Please enter an API key for {provider.value}."
 
     try:
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
+        local = provider == ProviderName.OLLAMA and is_loopback_url(config.ollama_base_url)
+        async with httpx.AsyncClient(
+            timeout=timeout, transport=transport, trust_env=not local
+        ) as client:
             if provider == ProviderName.OLLAMA:
                 url = f"{config.ollama_base_url.rstrip('/')}/api/tags"
                 resp = await client.get(url)

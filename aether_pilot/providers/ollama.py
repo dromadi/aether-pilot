@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from aether_pilot.actions import AgentPlan
+from aether_pilot.platform_utils import is_loopback_url
 from aether_pilot.providers.base import (
     BaseProvider,
     ProviderError,
@@ -28,6 +29,7 @@ class OllamaProvider(BaseProvider):
     ) -> None:
         super().__init__(api_key="local", model=model, timeout=timeout, max_retries=max_retries)
         self.base_url = base_url.rstrip("/")
+        self.trust_env = not is_loopback_url(self.base_url)
 
     async def plan_step(
         self,

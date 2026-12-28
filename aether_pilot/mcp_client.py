@@ -101,7 +101,10 @@ class MCPStdioClient:
                     parts.append(str(block.get("text", "")))
                 else:
                     parts.append(json.dumps(block))
-            return "\n".join(parts)[:2000]
+            text = "\n".join(parts)[:2000]
+            if result.get("isError"):
+                raise MCPError(f"{self.config.name}.{tool_name} failed: {text}")
+            return text
         return json.dumps(result)[:2000]
 
     async def close(self) -> None:
@@ -119,6 +122,18 @@ class MCPStdioClient:
             raise MCPError(f"MCP server '{self.config.name}' is not running.")
         payload = {"jsonrpc": "2.0", "method": method, "params": params}
         self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await self._proc.stdin.drain()
+
+    async def _answer_server(self, msg: dict[str, Any]) -> None:
+        """Servers may send requests of their own, with ids that can equal ours."""
+        if msg.get("id") is None or self._proc is None or self._proc.stdin is None:
+            return
+        reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg["id"]}
+        if msg["method"] == "ping":
+            reply["result"] = {}
+        else:
+            reply["error"] = {"code": -32601, "message": "Method not found"}
+        self._proc.stdin.write((json.dumps(reply) + "\n").encode("utf-8"))
         await self._proc.stdin.drain()
 
     async def _request(self, method: str, params: dict[str, Any]) -> Any:
@@ -144,6 +159,9 @@ class MCPStdioClient:
                 try:
                     msg = json.loads(line.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict) and "method" in msg:
+                    await self._answer_server(msg)
                     continue
                 if not isinstance(msg, dict) or msg.get("id") != req_id:
                     continue

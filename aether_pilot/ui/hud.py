@@ -383,7 +383,7 @@ class FloatingHUD(QWidget):
                 AgentState.WAITING_CONFIRMATION,
             )
             self.stop_btn.setVisible(active)
-            self.pause_btn.setVisible(active)
+            self.pause_btn.setVisible(active and state != AgentState.WAITING_CONFIRMATION)
             self.pause_btn.setText("Resume" if state == AgentState.PAUSED else "Pause")
 
             orb_colors = {

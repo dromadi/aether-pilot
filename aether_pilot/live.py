@@ -77,7 +77,12 @@ class LiveRunner:
             while True:
                 connected_at = time.monotonic()
                 try:
-                    await self.session.connect()
+                    await self.agent.unless_interrupted(self.session.connect())
+                    if self.agent.stop_requested:
+                        return "Live session stopped."
+                    if self.agent.interrupted:  # typed text arrived; it is sent once connected
+                        self.agent.clear_interrupt()
+                        continue
                     await self._greet(resumed=started)
                     started = True
                     await self._run_connection()

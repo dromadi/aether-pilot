@@ -35,8 +35,9 @@ from aether_pilot.actions import (
     ScrollAction,
     TypeAction,
     WaitAction,
+    canonical_key,
 )
-from aether_pilot.android import AndroidInputBackend
+from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
 from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
@@ -56,24 +57,9 @@ _SENSITIVE_ENV_KEYS = {
 }
 
 
-# Names models commonly emit that pyautogui silently ignores
-_KEY_ALIASES = {
-    "control": "ctrl",
-    "windows": "win",
-    "arrowup": "up",
-    "arrowdown": "down",
-    "arrowleft": "left",
-    "arrowright": "right",
-    "page_up": "pageup",
-    "page_down": "pagedown",
-    "spacebar": "space",
-}
-
-
 def normalize_key_for_platform(key: str) -> str:
     """Normalize cross-platform modifier names for pyautogui."""
-    k = key.lower().strip()
-    k = _KEY_ALIASES.get(k, k)
+    k = canonical_key(key)
     if sys.platform == "darwin":
         if k in ("cmd", "super", "meta", "win"):
             return "command"
@@ -84,6 +70,8 @@ def normalize_key_for_platform(key: str) -> str:
             return "ctrl"
         if k in ("super", "meta"):
             return "win"
+        if k == "option":
+            return "alt"
     return k
 
 
@@ -186,7 +174,22 @@ class PyAutoGUIBackend:
         pt = self._pg.position()
         return int(pt.x), int(pt.y)
 
+    def _off_corner(self, x: int, y: int) -> tuple[int, int]:
+        """Keep out of the exact screen corners, where pyautogui aborts as if the user
+        had thrown the mouse there."""
+        width, height = self._pg.size()
+        if x in (0, width - 1, width) and y in (0, height - 1, height):
+            return (2 if x == 0 else width - 3), (2 if y == 0 else height - 3)
+        return x, y
+
+    def _key(self, key: str) -> str:
+        name = normalize_key_for_platform(key)
+        if not self._pg.isValidKey(name):
+            raise ValueError(f"Unknown key {key!r}")  # pyautogui would silently do nothing
+        return name
+
     def move_to(self, x: int, y: int, duration: float) -> None:
+        x, y = self._off_corner(x, y)
         self._pg.moveTo(x, y, duration=duration, tween=self._pg.easeOutQuad)
 
     def click(
@@ -197,10 +200,12 @@ class PyAutoGUIBackend:
         button: str = "left",
         duration: float = 0.0,
     ) -> None:
+        x, y = self._off_corner(x, y)
         self._pg.moveTo(x, y, duration=duration, tween=self._pg.easeOutQuad)
         self._pg.click(x=x, y=y, clicks=clicks, button=button)
 
     def long_press(self, x: int, y: int, duration: float = 0.8) -> None:
+        x, y = self._off_corner(x, y)
         self._pg.moveTo(x, y, duration=0.12, tween=self._pg.easeOutQuad)
         self._pg.mouseDown(x=x, y=y, button="left")
         try:
@@ -209,6 +214,8 @@ class PyAutoGUIBackend:
             self._pg.mouseUp(x=x, y=y, button="left")
 
     def drag(self, sx: int, sy: int, ex: int, ey: int, duration: float) -> None:
+        sx, sy = self._off_corner(sx, sy)
+        ex, ey = self._off_corner(ex, ey)
         self._pg.moveTo(sx, sy, duration=min(0.15, duration))
         self._pg.dragTo(ex, ey, duration=max(0.15, duration), button="left")
 
@@ -227,14 +234,15 @@ class PyAutoGUIBackend:
         return copy_text_to_clipboard(text)
 
     def press(self, key: str) -> None:
-        self._pg.press(normalize_key_for_platform(key))
+        self._pg.press(self._key(key))
 
     def hotkey(self, keys: list[str]) -> None:
-        norm_keys = [normalize_key_for_platform(k) for k in keys]
+        norm_keys = [self._key(k) for k in keys]
         self._pg.hotkey(*norm_keys)
 
     def scroll(self, direction: str, amount: int, x: Optional[int], y: Optional[int]) -> None:
         if x is not None and y is not None:
+            x, y = self._off_corner(x, y)
             self._pg.moveTo(x, y, duration=0.08)
         units = scroll_units(amount)
         if direction == "up":
@@ -279,6 +287,7 @@ class ActionExecutor:
         self.on_drag_visual = on_drag_visual
         self.on_annotate = on_annotate
         self.on_clear_annotations = on_clear_annotations
+        self.last_escape_at = float("-inf")  # when the agent itself last pressed Esc
 
     @property
     def backend(self) -> InputBackend:
@@ -294,7 +303,7 @@ class ActionExecutor:
         self.takeover.reset()
 
     def _check_takeover(self) -> None:
-        if not self.config.pause_on_mouse_takeover:
+        if not self.config.pause_on_mouse_takeover or isinstance(self.backend, AndroidInputBackend):
             return
         cx, cy = self.backend.position()
         if self.takeover.check_takeover(cx, cy):
@@ -310,7 +319,23 @@ class ActionExecutor:
             self.takeover.record_agent_position(fallback_x, fallback_y)
 
     def execute(self, action: PilotAction, monitor: MonitorBounds) -> ExecutionOutcome:
-        """Execute a single validated PilotAction."""
+        """Execute a single validated PilotAction.
+
+        An action that cannot be performed is reported back, so the model can try another way.
+        """
+        keys = [action.key] if isinstance(action, PressKeyAction) else getattr(action, "keys", [])
+        presses_escape = any(canonical_key(k) in ("esc", "escape") for k in keys)
+        try:
+            if presses_escape:
+                self.last_escape_at = time.monotonic()
+            return self._execute(action, monitor)
+        except (AndroidADBError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            return ExecutionOutcome(False, f"{action.type.value} failed: {exc}")
+        finally:
+            if presses_escape:
+                self.last_escape_at = time.monotonic()
+
+    def _execute(self, action: PilotAction, monitor: MonitorBounds) -> ExecutionOutcome:
         speed = self.config.speed_profile()
         move_dur = speed["move_duration"]
         type_int = speed["type_interval"]

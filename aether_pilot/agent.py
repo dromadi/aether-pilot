@@ -42,6 +42,7 @@ from aether_pilot.actions import (
     LongPressAction,
     PilotAction,
     RightClickAction,
+    RunShellAction,
     TypeAction,
     TypeElementAction,
     WaitAction,
@@ -54,7 +55,7 @@ from aether_pilot.browser_bridge import (
     DOMSnapshot,
 )
 from aether_pilot.config import ActionSpeed, AetherConfig, ProviderName, TargetMode
-from aether_pilot.executor import ActionExecutor, UserTakeoverError
+from aether_pilot.executor import ActionExecutor, ExecutionOutcome, UserTakeoverError
 from aether_pilot.mcp_client import MCPError, MCPManager
 from aether_pilot.ocr import (
     extract_screen_ocr,
@@ -187,7 +188,7 @@ class AetherAgent:
         return self.state == AgentState.RUNNING
 
     @property
-    def _interrupted(self) -> bool:
+    def interrupted(self) -> bool:
         return self._stop_event.is_set() or self._interrupt_event.is_set()
 
     def interrupt(self) -> None:
@@ -220,6 +221,7 @@ class AetherAgent:
     async def _begin_run(self, goal: str) -> str:
         """Reset run state; fold an answer to a pending ask_user back into its goal."""
         self._loop = asyncio.get_running_loop()
+        self._steering_queue.clear()  # meant for an earlier run that ended before reading it
         self._stop_event.clear()
         self._interrupt_event.clear()
         self._resume_event.set()
@@ -355,12 +357,16 @@ class AetherAgent:
                 self.resume()
 
     def pause(self, reason: str = "Paused by user.") -> None:
+        if self.state != AgentState.RUNNING:
+            return  # nothing to pause; an open confirmation is already waiting
         self.speaker.stop()
         self._on_loop(self._resume_event.clear)
         self.audit.log("agent_paused", reason=reason)
         self.emit(EventKind.STATE, reason, state=AgentState.PAUSED)
 
     def resume(self) -> None:
+        if self.state != AgentState.PAUSED:
+            return
         self.executor.reset_takeover()
         self._on_loop(self._resume_event.set)
         self.audit.log("agent_resumed")
@@ -504,7 +510,10 @@ class AetherAgent:
         stale = live
 
         for action in plan.actions:
-            if self._interrupted:
+            if not self._resume_event.is_set():  # paused while planning or between actions
+                await self._resume_event.wait()
+                stale = True
+            if self.interrupted:
                 step_summaries.append("Remaining actions skipped: interrupted by the user")
                 break
 
@@ -556,7 +565,7 @@ class AetherAgent:
                     break
                 current_ui = newest
                 stale = False
-                if self._interrupted:
+                if self.interrupted:
                     continue
 
             resolved_label = self._resolve_ground_truth_label(action, ui_snap, dom_snap, current_ui)
@@ -715,6 +724,9 @@ class AetherAgent:
                     await self._resume_event.wait()
                     break
 
+                if not outcome.ok:
+                    last_observation = self._report_failure(outcome, step, step_summaries)
+                    break
                 performed_ui_mutation = stale = True
                 step_summaries.append(outcome.message)
                 self.audit.log("ax_click_executed", step=step, element_id=ui_el.elem_id, label=ui_el.name)
@@ -726,25 +738,29 @@ class AetherAgent:
                 assert ui_el is not None
                 lbl = f"#{ui_el.elem_id} {ui_el.name}"
                 try:
-                    await asyncio.to_thread(
+                    outcome = await asyncio.to_thread(
                         self.executor.execute,
                         ClickAction(x=ui_el.x, y=ui_el.y, label=lbl),
                         frame.monitor,
                     )
-                    outcome = await asyncio.to_thread(
-                        self.executor.execute,
-                        TypeAction(
-                            text=action.text,
-                            press_enter=action.press_enter,
-                            clear_before=action.clear_before,
-                        ),
-                        frame.monitor,
-                    )
+                    if outcome.ok:
+                        outcome = await asyncio.to_thread(
+                            self.executor.execute,
+                            TypeAction(
+                                text=action.text,
+                                press_enter=action.press_enter,
+                                clear_before=action.clear_before,
+                            ),
+                            frame.monitor,
+                        )
                 except UserTakeoverError as exc:
                     self.pause(str(exc))
                     await self._resume_event.wait()
                     break
 
+                if not outcome.ok:
+                    last_observation = self._report_failure(outcome, step, step_summaries)
+                    break
                 performed_ui_mutation = stale = True
                 msg = f"Typed {len(action.text)} chars into element #{ui_el.elem_id} ({ui_el.name})"
                 step_summaries.append(msg)
@@ -763,7 +779,7 @@ class AetherAgent:
                     step_summaries.append(msg)
                     self.audit.log("mcp_executed", step=step, server=action.server, tool=action.tool)
                     self.emit(EventKind.ACTION, msg, step=step)
-                except MCPError as exc:
+                except (MCPError, OSError) as exc:  # OSError: the server process died
                     last_observation = f"MCP error: {exc}"
                     step_summaries.append(last_observation)
                     self.emit(EventKind.ERROR, str(exc), step=step)
@@ -781,6 +797,10 @@ class AetherAgent:
             except UserTakeoverError as exc:
                 self.pause(str(exc))
                 await self._resume_event.wait()
+                break
+
+            if not outcome.ok and not isinstance(action, RunShellAction):
+                last_observation = self._report_failure(outcome, step, step_summaries)
                 break
 
             if not isinstance(action, (WaitAction, AnnotateAction, ClearAnnotationsAction)):
@@ -817,6 +837,15 @@ class AetherAgent:
 
         self._record_step(step, plan, step_summaries, last_observation, latency_ms)
         return None, performed_ui_mutation
+
+    def _report_failure(
+        self, outcome: ExecutionOutcome, step: int, summaries: list[str]
+    ) -> str:
+        """The rest of the plan counted on this action, so the model has to plan again."""
+        summaries.append(outcome.message)
+        self.audit.log("action_failed", step=step, message=outcome.message)
+        self.emit(EventKind.ERROR, outcome.message, step=step)
+        return outcome.message
 
     def _record_step(
         self,
@@ -899,7 +928,7 @@ class AetherAgent:
                     )
                     prev_mutated = False
                     continue
-                if plan is None or self._interrupted:
+                if plan is None or self.interrupted:
                     prev_mutated = False
                     continue  # plan again at once with the new instruction, or stop
                 invalid_plans = 0

@@ -77,6 +77,10 @@ class SilenceDetector:
         self._speech = 0.0
         self._quiet = 0.0
 
+    @property
+    def heard_speech(self) -> bool:
+        return self._speech >= 0.2  # a click or cough is shorter
+
     def feed(self, pcm: bytes, seconds: float) -> bool:
         """Add one audio block; return True once recording should stop."""
         level = pcm16_rms(pcm)
@@ -87,9 +91,7 @@ class SilenceDetector:
             self._quiet = 0.0
         else:
             self._quiet += seconds
-        # A click or cough is shorter than 0.2 s and does not count as speech
-        spoke = self._speech >= 0.2
-        return self._quiet >= (self.end_silence if spoke else self.no_speech_timeout)
+        return self._quiet >= (self.end_silence if self.heard_speech else self.no_speech_timeout)
 
 
 class VoiceRecorder:
@@ -101,6 +103,7 @@ class VoiceRecorder:
         self._lock = threading.Lock()
         self._stream = None
         self.is_recording = False
+        self.heard_speech = False  # only known when recording with `on_silence`
 
     def start(self, on_silence: Optional[Callable[[], None]] = None) -> None:
         """Start recording. `on_silence` is called once, from the audio thread, when the
@@ -111,13 +114,18 @@ class VoiceRecorder:
         detector = SilenceDetector() if on_silence is not None else None
         with self._lock:
             self._chunks = []
+        self.heard_speech = False
 
         def _callback(indata, frames, time_info, status):  # noqa: ARG001
             nonlocal detector
             chunk = bytes(indata)
             with self._lock:
                 self._chunks.append(chunk)
-            if detector is not None and detector.feed(chunk, frames / self.sample_rate):
+            if detector is None:
+                return
+            ended = detector.feed(chunk, frames / self.sample_rate)
+            self.heard_speech = detector.heard_speech
+            if ended:
                 detector = None
                 on_silence()  # type: ignore[misc]
 

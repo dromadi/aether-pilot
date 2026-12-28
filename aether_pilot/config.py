@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from aether_pilot.audit_log import enforce_private_permissions
 
@@ -251,7 +251,7 @@ class AetherConfig(BaseModel):
         if target.exists():
             enforce_private_permissions(target, is_dir=False)
             try:
-                data = json.loads(target.read_text(encoding="utf-8"))
+                data = json.loads(target.read_text(encoding="utf-8-sig"))
             except (ValueError, OSError):
                 data = {}
             if not isinstance(data, dict):
@@ -293,4 +293,15 @@ class AetherConfig(BaseModel):
         if data.get("model") in RETIRED_MODELS:
             data["model"] = RETIRED_MODELS[data["model"]]
 
-        return cls.model_validate(data)
+        # One bad value (hand edit, older version) must not keep the app from starting
+        while True:
+            try:
+                return cls.model_validate(data)
+            except ValidationError as exc:
+                bad = {str(err["loc"][0]) for err in exc.errors() if err["loc"]} & data.keys()
+                if not bad:
+                    raise
+                if "provider" in bad:
+                    bad.add("model")  # it belongs to that provider
+                for name in bad:
+                    data.pop(name, None)

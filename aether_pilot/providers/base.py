@@ -258,6 +258,7 @@ class BaseProvider(ABC):
     """Abstract base class for all Aether Pilot multimodal AI providers."""
 
     name: str = "base"
+    trust_env: bool = True  # honour system proxy settings
     fast: bool = False  # ask the model to think briefly (set by the agent for "Fast" speed)
 
     def __init__(
@@ -276,7 +277,7 @@ class BaseProvider(ABC):
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=self.timeout)
+            self._client = httpx.AsyncClient(timeout=self.timeout, trust_env=self.trust_env)
         return self._client
 
     async def aclose(self) -> None:

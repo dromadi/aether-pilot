@@ -350,6 +350,8 @@ public class AetherWin {
         return pid != own && cloaked == 0 && IsWindowVisible(h) && !IsIconic(h)
             && GetWindowTextLength(h) > 0;
     }
+    // Without this, coordinates may be scaled on displays set to 125% or more
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     public static IntPtr Target(uint own) {
         IntPtr h = GetForegroundWindow();
         uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid);
@@ -400,6 +402,7 @@ public class AetherWin {
     }
 }
 '@
+[void][AetherWin]::SetProcessDPIAware()
 while ($null -ne ($line = [Console]::In.ReadLine())) {
     try { $reply = [AetherWin]::Read([uint32]$line) }
     catch { $reply = @{ title=""; items=@(); error="$_" } }

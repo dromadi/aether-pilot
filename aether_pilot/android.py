@@ -13,6 +13,7 @@ from typing import Optional
 
 from PIL import Image
 
+from aether_pilot.actions import canonical_key
 from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.screen import MonitorBounds, ScreenCapture, ScreenFrame
 
@@ -40,6 +41,15 @@ _ANDROID_KEYCODES = {
     "down": "20",
     "left": "21",
     "right": "22",
+    "paste": "279",
+    "volume_up": "24",
+    "volume_down": "25",
+    "power": "26",
+    "menu": "82",
+    "recents": "187",
+    "app_switch": "187",
+    **{str(digit): str(7 + digit) for digit in range(10)},  # a bare "5" would be the CALL key
+    **{chr(ord("a") + n): str(29 + n) for n in range(26)},
 }
 
 
@@ -187,7 +197,7 @@ class AndroidInputBackend:
         return False
 
     def press(self, key: str) -> None:
-        cleaned = key.lower().strip()
+        cleaned = canonical_key(key)
         code = _ANDROID_KEYCODES.get(cleaned)
         if code is None:
             if cleaned.isdigit():
@@ -204,8 +214,12 @@ class AndroidInputBackend:
             self.press("back")
         elif "home" in lower:
             self.press("home")
+        elif len(keys) == 1:
+            self.press(keys[0])
+        elif lower in ({"ctrl", "v"}, {"command", "v"}):
+            self.press("paste")
         elif keys:
-            self.press(keys[-1])
+            raise AndroidADBError(f"Key combinations are not available on Android: {'+'.join(keys)}")
 
     def scroll(self, direction: str, amount: int, x: Optional[int], y: Optional[int]) -> None:
         cx = int(x) if x is not None else 500
@@ -215,7 +229,7 @@ class AndroidInputBackend:
             self.drag(cx, cy + delta // 2, cx, max(50, cy - delta // 2), 0.3)
         elif direction == "up":
             self.drag(cx, max(50, cy - delta // 2), cx, cy + delta // 2, 0.3)
-        elif direction == "left":
+        elif direction == "right":  # like "down": the finger moves the opposite way
             self.drag(cx + delta // 2, cy, max(50, cx - delta // 2), cy, 0.3)
-        elif direction == "right":
+        elif direction == "left":
             self.drag(max(50, cx - delta // 2), cy, cx + delta // 2, cy, 0.3)

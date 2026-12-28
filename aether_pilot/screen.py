@@ -8,7 +8,7 @@ import io
 from dataclasses import dataclass
 from typing import Optional
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,14 @@ def compute_dhash(img: Image.Image, hash_size: int = 8) -> int:
     return bits
 
 
+def visibly_different(before: Image.Image, after: Image.Image) -> bool:
+    """Compare two small grayscale thumbnails, ignoring anything as narrow as a blinking caret."""
+    if before.size != after.size:
+        return True
+    box = ImageChops.difference(before, after).point(lambda d: 255 if d > 12 else 0).getbbox()
+    return box is not None and (box[2] - box[0] >= 3 or box[3] - box[1] >= 6)
+
+
 def hamming_distance(h1: int, h2: int) -> int:
     """Count differing bits between two 64-bit perceptual hashes."""
     return (h1 ^ h2).bit_count()
@@ -102,6 +110,7 @@ class ScreenCapture:
         self._last_hash: Optional[str] = None
         self._prev_dhash: Optional[int] = None
         self._last_dhash: Optional[int] = None
+        self._last_thumb: Optional[Image.Image] = None
 
     @staticmethod
     def list_monitors() -> list[MonitorBounds]:
@@ -174,6 +183,7 @@ class ScreenCapture:
             img = img.resize((self.max_width, new_height), Image.Resampling.LANCZOS)
 
         dhash_val = compute_dhash(img)
+        thumb = img.convert("L").resize((160, 90), Image.Resampling.BOX)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=self.jpeg_quality, optimize=True)
         jpeg_bytes = buf.getvalue()
@@ -184,12 +194,15 @@ class ScreenCapture:
         self._last_hash = digest
         self._last_dhash = dhash_val
 
-        if self._prev_hash is None or self._prev_dhash is None:
+        prev_thumb, self._last_thumb = self._last_thumb, thumb
+
+        if self._prev_hash is None or self._prev_dhash is None or prev_thumb is None:
             changed = True
         else:
-            changed = (
-                digest != self._prev_hash
-                and hamming_distance(dhash_val, self._prev_dhash) > self.dhash_threshold
+            # The coarse hash alone misses typed words and ticked boxes
+            changed = digest != self._prev_hash and (
+                hamming_distance(dhash_val, self._prev_dhash) > self.dhash_threshold
+                or visibly_different(prev_thumb, thumb)
             )
 
         return ScreenFrame(
