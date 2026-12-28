@@ -372,7 +372,7 @@ $cache.Add($AE::NameProperty)
 $cache.Add($AE::ControlTypeProperty)
 $cache.Add($AE::BoundingRectangleProperty)
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-    $title = ""; $items = @()
+    $title = ""; $items = @(); $problem = ""
     try {
         $hwnd = [AetherWin]::Target([uint32]$line)
         if ($hwnd -ne [IntPtr]::Zero) {
@@ -392,8 +392,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 $items += @{ role=$kind; name=$name; l=$r.Left; t=$r.Top; w=$r.Width; h=$r.Height }
             }
         }
-    } catch {}
-    [Console]::Out.WriteLine((@{ title=$title; items=@($items) } | ConvertTo-Json -Compress -Depth 4))
+    } catch { $problem = "$_ @ $($_.InvocationInfo.ScriptLineNumber)" }
+    [Console]::Out.WriteLine((@{ title=$title; items=@($items); error=$problem } | ConvertTo-Json -Compress -Depth 4))
     [Console]::Out.Flush()
 }
 """

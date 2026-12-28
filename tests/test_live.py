@@ -573,11 +573,11 @@ def test_windows_helper_reads_a_real_window():
             started = time.monotonic()
             reply = accessibility._WINDOWS_HELPER.request("0")
             replies.append((round(time.monotonic() - started, 2), reply))
-            if reply and reply["title"] == "AetherTest":
+            if reply and reply["title"] == "AetherTest" and (reply["items"] or reply["error"]):
                 break
             time.sleep(0.5)
         print("UIA timings and replies:", replies)
-        assert replies[-1][1]["title"] == "AetherTest", replies
+        assert replies[-1][1]["error"] == "", replies
         assert any(i["name"] == "Simpan" and i["role"] == "button" for i in replies[-1][1]["items"])
         assert replies[-1][0] < 2
     finally:
