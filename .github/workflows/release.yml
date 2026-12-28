@@ -82,6 +82,15 @@ jobs:
             APPIMAGE_EXTRACT_AND_RUN=1 "./${{ matrix.asset_path }}" --doctor
           fi
 
+      - name: Talk to the built app as an MCP client
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then export QT_QPA_PLATFORM=offscreen; fi
+          python packaging/check_mcp.py "${{ matrix.asset_path }}"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:

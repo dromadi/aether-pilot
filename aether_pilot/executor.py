@@ -39,7 +39,7 @@ from aether_pilot.actions import (
 )
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
-from aether_pilot.platform_utils import windows_no_window_kwargs
+from aether_pilot.platform_utils import import_pyautogui, windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
 
@@ -164,8 +164,7 @@ class PyAutoGUIBackend:
     """Real cross-platform OS input backend via pyautogui with Unicode paste fallback."""
 
     def __init__(self) -> None:
-        import pyautogui
-
+        pyautogui = import_pyautogui()
         pyautogui.FAILSAFE = True
         pyautogui.PAUSE = 0.02
         self._pg = pyautogui

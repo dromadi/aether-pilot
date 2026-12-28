@@ -122,6 +122,7 @@ class FloatingHUD(QWidget):
     settings_clicked = Signal()
     speed_changed = Signal(str)
     confirm_responded = Signal(bool)
+    allow_again_clicked = Signal()
 
     def __init__(self, config: AetherConfig) -> None:
         super().__init__()
@@ -244,6 +245,12 @@ class FloatingHUD(QWidget):
         self.stop_btn.clicked.connect(self.stop_clicked.emit)
         input_row.addWidget(self.stop_btn)
 
+        self.allow_again_btn = QPushButton("Allow again")
+        self.allow_again_btn.setObjectName("ApproveBtn")
+        self.allow_again_btn.setVisible(False)
+        self.allow_again_btn.clicked.connect(self.allow_again_clicked.emit)
+        input_row.addWidget(self.allow_again_btn)
+
         layout.addLayout(input_row)
 
         # Confirmation banner (hidden unless a risky/click-approval action needs review)
@@ -290,6 +297,18 @@ class FloatingHUD(QWidget):
             button.setMinimumWidth(button.sizeHint().width())
         self.setFixedWidth(920)
         self.sync_from_config(config)
+        self._position_bottom_center()
+
+    def set_remote_mode(self) -> None:
+        """An MCP client gives the orders: keep only what the user needs to watch and stop it."""
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        for widget in (
+            self.provider_badge, self.target_badge, self.speed_combo, self.browser_btn,
+            self.tts_btn, self.new_btn, self.clear_btn, self.settings_btn,
+            self.mic_btn, self.live_btn, self.input_box, self.send_btn,
+        ):
+            widget.setVisible(False)
+        self.setFixedWidth(560)
         self._position_bottom_center()
 
     def _position_bottom_center(self) -> None:
@@ -399,6 +418,7 @@ class FloatingHUD(QWidget):
         self.confirm_lbl.setText(f"Review required: {reason}")
         self.confirm_bar.setVisible(True)
         self.adjustSize()
+        self.raise_()  # a window opened since may cover the Allow button
 
     # Allow dragging the frameless HUD anywhere on screen
     def mousePressEvent(self, event) -> None:  # noqa: N802

@@ -28,7 +28,7 @@ class StepHistoryItem:
     latency_ms: int = 0
 
 
-def _build_actions_doc(allow_shell: bool, mcp_tools_doc: str) -> str:
+def build_actions_doc(allow_shell: bool, mcp_tools_doc: str) -> str:
     """Coordinate system and action list shared by the step-by-step and live prompts."""
     shell_doc = (
         '- {"type": "run_shell", "command": "...", "reason": "..."}  # Fast shell command when quicker than clicking\n'
@@ -101,7 +101,7 @@ def build_live_system_prompt(
 
 {task}
 
-{_build_actions_doc(allow_shell, mcp_tools_doc)}
+{build_actions_doc(allow_shell, mcp_tools_doc)}
 Each line above is one item of the `actions` list of `computer`. For call_mcp, pass the arguments as a JSON string in `arguments_json`.
 
 RULES:
@@ -125,7 +125,7 @@ def build_system_prompt(
     return f"""You are Aether Pilot, a fast, accurate real-time desktop & mobile computer-use agent.
 You see the user's live screen and control their input, overlay, and tools to complete their goal.
 
-{_build_actions_doc(allow_shell, mcp_tools_doc)}- {{"type": "ask_user", "question": "Ask when credentials, choice, or confirmation is needed"}}
+{build_actions_doc(allow_shell, mcp_tools_doc)}- {{"type": "ask_user", "question": "Ask when credentials, choice, or confirmation is needed"}}
 - {{"type": "done", "summary": "Short summary of what was completed"}}
 
 RULES:
