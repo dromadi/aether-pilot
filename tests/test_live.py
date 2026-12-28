@@ -568,7 +568,7 @@ def test_windows_helper_reads_a_real_window():
     window = subprocess.Popen(["powershell", "-NoProfile", "-Command", form])
     replies = []
     try:
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
             started = time.monotonic()
             reply = accessibility._WINDOWS_HELPER.request("0")
@@ -577,7 +577,18 @@ def test_windows_helper_reads_a_real_window():
                 break
             time.sleep(0.5)
         print("UIA timings and replies:", replies)
-        assert replies[-1][1]["error"] == "", replies
+        if not replies[-1][1]["items"]:
+            dump = (
+                "Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes; "
+                "$A = [System.Windows.Automation.AutomationElement]; "
+                "$c = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, 'AetherTest'); "
+                "$w = $A::RootElement.FindFirst('Children', $c); "
+                "$w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | % { "
+                "$q = $_.Current; \"$($q.ControlType.ProgrammaticName)|$($q.Name)|$($q.ClassName)|"
+                "$($q.IsOffscreen)|$($q.BoundingRectangle)\" }"
+            )
+            raw = subprocess.run(["powershell", "-NoProfile", "-Command", dump], capture_output=True, text=True)
+            pytest.fail(f"{replies[-1]}\nWINDOW: {raw.stdout}\n{raw.stderr}")
         assert any(i["name"] == "Simpan" and i["role"] == "button" for i in replies[-1][1]["items"])
         assert replies[-1][0] < 2
     finally:

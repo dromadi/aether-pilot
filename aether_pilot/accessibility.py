@@ -326,9 +326,15 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type @'
+Add-Type -AssemblyName WindowsBase
+$refs = @([System.Windows.Automation.AutomationElement], [System.Windows.Automation.ControlType],
+          [System.Windows.Rect]) | ForEach-Object { $_.Assembly.Location }
+Add-Type -ReferencedAssemblies $refs @'
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
 public class AetherWin {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr h);
@@ -352,48 +358,52 @@ public class AetherWin {
             if (Usable(h, own)) return h;
         return IntPtr.Zero;
     }
+    static readonly Condition Wanted = MakeCondition();
+    static Condition MakeCondition() {
+        ControlType[] kinds = { ControlType.Button, ControlType.Edit, ControlType.Hyperlink,
+            ControlType.MenuItem, ControlType.TabItem, ControlType.CheckBox, ControlType.RadioButton,
+            ControlType.ComboBox, ControlType.ListItem };
+        List<Condition> any = new List<Condition>();
+        foreach (ControlType k in kinds)
+            any.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, k));
+        return new AndCondition(new OrCondition(any.ToArray()),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+    }
+    public static Hashtable Read(uint own) {
+        ArrayList items = new ArrayList();
+        Hashtable reply = new Hashtable();
+        reply["title"] = ""; reply["items"] = items; reply["error"] = "";
+        IntPtr h = Target(own);
+        if (h == IntPtr.Zero) return reply;
+        AutomationElement root = AutomationElement.FromHandle(h);
+        reply["title"] = root.Current.Name ?? "";
+        // Fetch every property in one cross-process call instead of one call per element
+        CacheRequest cache = new CacheRequest();
+        cache.Add(AutomationElement.NameProperty);
+        cache.Add(AutomationElement.ControlTypeProperty);
+        cache.Add(AutomationElement.BoundingRectangleProperty);
+        AutomationElementCollection found;
+        using (cache.Activate()) { found = root.FindAll(TreeScope.Descendants, Wanted); }
+        foreach (AutomationElement el in found) {
+            if (items.Count >= 60) break;
+            System.Windows.Rect r = el.Cached.BoundingRectangle;
+            if (r.IsEmpty || r.Width <= 2 || r.Height <= 2) continue;
+            string kind = el.Cached.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLower();
+            string name = (el.Cached.Name ?? "").Trim();
+            if (name == "" && kind != "edit") continue;
+            Hashtable item = new Hashtable();
+            item["role"] = kind; item["name"] = name;
+            item["l"] = r.Left; item["t"] = r.Top; item["w"] = r.Width; item["h"] = r.Height;
+            items.Add(item);
+        }
+        return reply;
+    }
 }
 '@
-$ns = "System.Windows.Automation"
-$AE = [System.Windows.Automation.AutomationElement]
-$CT = [System.Windows.Automation.ControlType]
-$kinds = @($CT::Button, $CT::Edit, $CT::Hyperlink, $CT::MenuItem, $CT::TabItem,
-           $CT::CheckBox, $CT::RadioButton, $CT::ComboBox, $CT::ListItem)
-[System.Windows.Automation.Condition[]]$any = $kinds | ForEach-Object {
-    New-Object "$ns.PropertyCondition" -ArgumentList $AE::ControlTypeProperty, $_
-}
-$typeCond = New-Object "$ns.OrCondition" -ArgumentList (,$any)
-$visible = New-Object "$ns.PropertyCondition" -ArgumentList $AE::IsOffscreenProperty, $false
-[System.Windows.Automation.Condition[]]$both = @($typeCond, $visible)
-$cond = New-Object "$ns.AndCondition" -ArgumentList (,$both)
-# Fetch every property in one cross-process call instead of one call per element
-$cache = New-Object "$ns.CacheRequest"
-$cache.Add($AE::NameProperty)
-$cache.Add($AE::ControlTypeProperty)
-$cache.Add($AE::BoundingRectangleProperty)
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-    $title = ""; $items = @(); $problem = ""
-    try {
-        $hwnd = [AetherWin]::Target([uint32]$line)
-        if ($hwnd -ne [IntPtr]::Zero) {
-            $root = $AE::FromHandle($hwnd)
-            $title = "$($root.Current.Name)"
-            $scope = $cache.Activate()
-            try { $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) }
-            finally { $scope.Dispose() }
-            foreach ($el in $all) {
-                if ($items.Count -ge 60) { break }
-                $cur = $el.Cached
-                $r = $cur.BoundingRectangle
-                if ([double]::IsInfinity($r.Width) -or $r.Width -le 2 -or $r.Height -le 2) { continue }
-                $kind = ($cur.ControlType.ProgrammaticName -replace "ControlType\.","").ToLower()
-                $name = "$($cur.Name)".Trim()
-                if (-not $name -and $kind -ne "edit") { continue }
-                $items += @{ role=$kind; name=$name; l=$r.Left; t=$r.Top; w=$r.Width; h=$r.Height }
-            }
-        }
-    } catch { $problem = "$_ @ $($_.InvocationInfo.ScriptLineNumber)" }
-    [Console]::Out.WriteLine((@{ title=$title; items=@($items); error=$problem } | ConvertTo-Json -Compress -Depth 4))
+    try { $reply = [AetherWin]::Read([uint32]$line) }
+    catch { $reply = @{ title=""; items=@(); error="$_" } }
+    [Console]::Out.WriteLine(($reply | ConvertTo-Json -Compress -Depth 4))
     [Console]::Out.Flush()
 }
 """
