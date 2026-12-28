@@ -31,8 +31,7 @@ def main(program: str) -> int:
         look = ask(3, "tools/call", name="look_at_screen", arguments={})
         for item in look["content"]:
             print(item["type"], len(item.get("data", "")), item.get("text", "")[:600])
-        if sys.platform == "win32":  # the Linux build machine has no screen
-            assert not look["isError"], "could not look at the screen"
+        assert not look["isError"], "could not look at the screen"
         app.stdin.close()
         print("Exit code after disconnecting:", app.wait(timeout=20))
         return app.returncode
