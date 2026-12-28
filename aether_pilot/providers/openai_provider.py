@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import httpx
-
 from aether_pilot.actions import AgentPlan
 from aether_pilot.providers.base import (
     BaseProvider,
-    ProviderError,
     StepHistoryItem,
     build_system_prompt,
     build_user_prompt,
@@ -17,7 +14,7 @@ from aether_pilot.screen import ScreenFrame
 
 
 class OpenAIProvider(BaseProvider):
-    """Calls OpenAI Chat Completions API with high-detail vision + JSON mode."""
+    """Calls OpenAI Chat Completions API with high-detail vision, pooling & retries."""
 
     name = "openai"
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -29,8 +26,9 @@ class OpenAIProvider(BaseProvider):
         base_url: str = DEFAULT_BASE_URL,
         extra_headers: dict[str, str] | None = None,
         timeout: float = 45.0,
+        max_retries: int = 2,
     ) -> None:
-        super().__init__(api_key=api_key, model=model, timeout=timeout)
+        super().__init__(api_key=api_key, model=model, timeout=timeout, max_retries=max_retries)
         self.base_url = base_url.rstrip("/")
         self.extra_headers = extra_headers or {}
 
@@ -43,6 +41,8 @@ class OpenAIProvider(BaseProvider):
         custom_instructions: str = "",
         allow_shell: bool = False,
         mcp_tools_doc: str = "",
+        ocr_context: str = "",
+        screen_unchanged: bool = False,
     ) -> AgentPlan:
         self._require_key()
         system_prompt = build_system_prompt(custom_instructions, allow_shell, mcp_tools_doc)
@@ -52,6 +52,8 @@ class OpenAIProvider(BaseProvider):
             steering_notes=steering_notes or [],
             monitor_width=frame.monitor.width,
             monitor_height=frame.monitor.height,
+            ocr_context=ocr_context,
+            screen_unchanged=screen_unchanged,
         )
 
         headers = {
@@ -81,23 +83,14 @@ class OpenAIProvider(BaseProvider):
             ],
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                )
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"{self.name} network error: {exc}") from exc
-
-        if resp.status_code >= 400:
-            raise ProviderError(f"{self.name} API error ({resp.status_code}): {resp.text[:400]}")
-
-        data = resp.json()
+        data = await self._post_json_with_retry(
+            f"{self.base_url}/chat/completions",
+            headers=headers,
+            json_payload=payload,
+        )
         try:
             text = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderError(f"Unexpected {self.name} response shape: {data}") from exc
+            raise self._safe_error(f"Unexpected {self.name} response shape: {data}") from exc
 
         return extract_plan_from_text(text)

@@ -1,33 +1,33 @@
-"""Floating Jarvis-style command HUD for Aether Pilot."""
+"""Floating Jarvis-style command HUD with collapsible Live Activity Drawer."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from aether_pilot.agent import AgentState
-from aether_pilot.config import ActionSpeed, AetherConfig
-
+from aether_pilot.config import ActionSpeed, AetherConfig, TargetMode, TTSBackend
 
 _HUD_STYLESHEET = """
 QWidget#HudCard {
-    background-color: rgba(15, 23, 42, 238);
-    border: 1px solid rgba(56, 189, 248, 120);
+    background-color: rgba(15, 23, 42, 240);
+    border: 1px solid rgba(56, 189, 248, 130);
     border-radius: 18px;
 }
 QLineEdit {
-    background-color: rgba(30, 41, 59, 220);
+    background-color: rgba(30, 41, 59, 225);
     color: #F8FAFC;
-    border: 1px solid rgba(148, 163, 184, 70);
+    border: 1px solid rgba(148, 163, 184, 75);
     border-radius: 11px;
     padding: 8px 12px;
     font-size: 13px;
@@ -35,12 +35,21 @@ QLineEdit {
 QLineEdit:focus {
     border: 1px solid #38BDF8;
 }
+QPlainTextEdit#LogDrawer {
+    background-color: rgba(9, 14, 28, 230);
+    color: #CBD5E1;
+    border: 1px solid rgba(56, 189, 248, 60);
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-family: Consolas, "JetBrains Mono", monospace;
+    font-size: 11px;
+}
 QPushButton {
     background-color: rgba(30, 41, 59, 220);
     color: #E2E8F0;
     border: 1px solid rgba(148, 163, 184, 70);
     border-radius: 10px;
-    padding: 6px 11px;
+    padding: 6px 10px;
     font-size: 12px;
     font-weight: 600;
 }
@@ -53,8 +62,13 @@ QPushButton#MicActive {
     border-color: #A78BFA;
     color: #FFFFFF;
 }
+QPushButton#TtsActive {
+    background-color: rgba(14, 116, 144, 220);
+    border-color: #38BDF8;
+    color: #FFFFFF;
+}
 QPushButton#StopBtn {
-    background-color: rgba(220, 38, 38, 210);
+    background-color: rgba(220, 38, 38, 215);
     border-color: #F87171;
     color: #FFFFFF;
 }
@@ -80,6 +94,11 @@ QLabel#ProviderBadge {
     font-size: 11px;
     font-weight: 700;
 }
+QLabel#TargetBadge {
+    color: #A78BFA;
+    font-size: 11px;
+    font-weight: 700;
+}
 """
 
 
@@ -88,6 +107,8 @@ class FloatingHUD(QWidget):
 
     command_submitted = Signal(str)
     mic_toggled = Signal()
+    tts_toggled = Signal()
+    new_session_clicked = Signal()
     stop_clicked = Signal()
     pause_toggled = Signal()
     clear_overlay_clicked = Signal()
@@ -119,9 +140,9 @@ class FloatingHUD(QWidget):
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(8)
 
-        # Top row: status orb + provider badge + speed + utility buttons
+        # Top row: status orb + title + provider badge + target badge + controls
         top_row = QHBoxLayout()
-        top_row.setSpacing(8)
+        top_row.setSpacing(7)
 
         self.orb = QLabel("●")
         self.orb.setStyleSheet("color: #38BDF8; font-size: 14px;")
@@ -131,21 +152,38 @@ class FloatingHUD(QWidget):
         self.title_lbl.setStyleSheet("color: #F8FAFC; font-weight: 700; font-size: 12px;")
         top_row.addWidget(self.title_lbl)
 
-        self.provider_badge = QLabel(f"{config.provider.value} · {config.model}")
+        self.provider_badge = QLabel("")
         self.provider_badge.setObjectName("ProviderBadge")
         top_row.addWidget(self.provider_badge)
+
+        self.target_badge = QLabel("")
+        self.target_badge.setObjectName("TargetBadge")
+        top_row.addWidget(self.target_badge)
+
         top_row.addStretch(1)
 
         self.speed_combo = QComboBox()
         for sp in ActionSpeed:
             self.speed_combo.addItem(sp.value.capitalize(), sp.value)
-        idx = self.speed_combo.findData(config.action_speed.value)
-        if idx >= 0:
-            self.speed_combo.setCurrentIndex(idx)
         self.speed_combo.currentIndexChanged.connect(
             lambda _: self.speed_changed.emit(str(self.speed_combo.currentData()))
         )
         top_row.addWidget(self.speed_combo)
+
+        self.tts_btn = QPushButton("Voice: Off")
+        self.tts_btn.setToolTip("Toggle Jarvis spoken voice replies")
+        self.tts_btn.clicked.connect(self.tts_toggled.emit)
+        top_row.addWidget(self.tts_btn)
+
+        self.logs_btn = QPushButton("Logs")
+        self.logs_btn.setToolTip("Show/hide live agent reasoning & telemetry log")
+        self.logs_btn.clicked.connect(self._toggle_log_drawer)
+        top_row.addWidget(self.logs_btn)
+
+        self.new_btn = QPushButton("Reset")
+        self.new_btn.setToolTip("Clear agent step memory & start fresh")
+        self.new_btn.clicked.connect(self.new_session_clicked.emit)
+        top_row.addWidget(self.new_btn)
 
         self.clear_btn = QPushButton("Clear Marks")
         self.clear_btn.clicked.connect(self.clear_overlay_clicked.emit)
@@ -188,11 +226,12 @@ class FloatingHUD(QWidget):
 
         layout.addLayout(input_row)
 
-        # Confirmation banner (hidden unless a risky action needs approval)
+        # Confirmation banner (hidden unless a risky/click-approval action needs review)
         self.confirm_bar = QWidget()
         confirm_layout = QHBoxLayout(self.confirm_bar)
         confirm_layout.setContentsMargins(0, 2, 0, 0)
         self.confirm_lbl = QLabel("")
+        self.confirm_lbl.setWordWrap(True)
         self.confirm_lbl.setStyleSheet("color: #FBBF24; font-size: 12px; font-weight: 600;")
         confirm_layout.addWidget(self.confirm_lbl, stretch=1)
 
@@ -209,13 +248,25 @@ class FloatingHUD(QWidget):
         self.confirm_bar.setVisible(False)
         layout.addWidget(self.confirm_bar)
 
+        # Collapsible Live Activity & Telemetry Drawer
+        self.log_drawer = QPlainTextEdit()
+        self.log_drawer.setObjectName("LogDrawer")
+        self.log_drawer.setReadOnly(True)
+        self.log_drawer.setMaximumBlockCount(200)
+        self.log_drawer.setFixedHeight(130)
+        self.log_drawer.setVisible(False)
+        layout.addWidget(self.log_drawer)
+
         # Bottom status line
-        self.status_lbl = QLabel("Ready — press Ctrl+Shift+Space to toggle, double-Esc to emergency stop.")
+        self.status_lbl = QLabel(
+            "Ready — press Ctrl+Shift+Space to toggle, double-Esc to emergency stop."
+        )
         self.status_lbl.setObjectName("StatusLabel")
         self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
-        self.setFixedWidth(720)
+        self.setFixedWidth(780)
+        self.sync_from_config(config)
         self._position_bottom_center()
 
     def _position_bottom_center(self) -> None:
@@ -228,6 +279,18 @@ class FloatingHUD(QWidget):
         y = geo.bottom() - self.height() - 28
         self.move(x, y)
 
+    def _toggle_log_drawer(self) -> None:
+        old_bottom = self.y() + self.height()
+        self.log_drawer.setVisible(not self.log_drawer.isVisible())
+        self.adjustSize()
+        self.move(self.x(), max(20, old_bottom - self.height()))
+
+    def append_log(self, line: str) -> None:
+        self.log_drawer.appendPlainText(line)
+
+    def clear_log(self) -> None:
+        self.log_drawer.clear()
+
     def _on_submit(self) -> None:
         text = self.input_box.text().strip()
         if text:
@@ -236,10 +299,29 @@ class FloatingHUD(QWidget):
 
     def _resolve_confirm(self, allowed: bool) -> None:
         self.confirm_bar.setVisible(False)
+        self.adjustSize()
         self.confirm_responded.emit(allowed)
 
-    def update_provider_badge(self, config: AetherConfig) -> None:
+    def sync_from_config(self, config: AetherConfig) -> None:
         self.provider_badge.setText(f"{config.provider.value} · {config.model}")
+        mode_tag = "Android ADB" if config.target_mode == TargetMode.ANDROID else "Desktop"
+        if config.click_approval_mode:
+            mode_tag += " · ClickApproval"
+        self.target_badge.setText(f"[{mode_tag}]")
+
+        with QSignalBlocker(self.speed_combo):
+            idx = self.speed_combo.findData(config.action_speed.value)
+            if idx >= 0:
+                self.speed_combo.setCurrentIndex(idx)
+
+        tts_on = config.tts_backend != TTSBackend.OFF
+        self.tts_btn.setObjectName("TtsActive" if tts_on else "")
+        self.tts_btn.setText("Voice: On" if tts_on else "Voice: Off")
+        self.tts_btn.style().unpolish(self.tts_btn)
+        self.tts_btn.style().polish(self.tts_btn)
+
+    def update_provider_badge(self, config: AetherConfig) -> None:
+        self.sync_from_config(config)
 
     def set_mic_active(self, active: bool) -> None:
         self.mic_btn.setObjectName("MicActive" if active else "")
@@ -251,7 +333,11 @@ class FloatingHUD(QWidget):
         self.status_lbl.setText(message)
         if state is not None:
             self._state = state
-            active = state in (AgentState.RUNNING, AgentState.PAUSED, AgentState.WAITING_CONFIRMATION)
+            active = state in (
+                AgentState.RUNNING,
+                AgentState.PAUSED,
+                AgentState.WAITING_CONFIRMATION,
+            )
             self.stop_btn.setVisible(active)
             self.pause_btn.setVisible(active)
             self.pause_btn.setText("Resume" if state == AgentState.PAUSED else "Pause")

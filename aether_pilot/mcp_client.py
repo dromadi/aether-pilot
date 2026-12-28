@@ -15,6 +15,13 @@ from typing import Any, Optional
 
 from aether_pilot.config import MCPServerConfig
 
+_SENSITIVE_ENV_KEYS = {
+    "GEMINI_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENROUTER_API_KEY",
+}
+
 
 class MCPError(RuntimeError):
     """Raised when an MCP server connection or tool invocation fails."""
@@ -39,25 +46,34 @@ class MCPStdioClient:
         self.tools: list[MCPToolSpec] = []
 
     async def start(self) -> list[MCPToolSpec]:
-        env = {**os.environ, **self.config.env}
-        self._proc = await asyncio.create_subprocess_exec(
-            self.config.command,
-            *self.config.args,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
-        await self._request(
-            "initialize",
-            {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "aether-pilot", "version": "0.2.0"},
-            },
-        )
-        await self._notify("notifications/initialized", {})
-        resp = await self._request("tools/list", {})
+        base_env = {k: v for k, v in os.environ.items() if k not in _SENSITIVE_ENV_KEYS}
+        env = {**base_env, **self.config.env}
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                self.config.command,
+                *self.config.args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+                limit=4 * 1024 * 1024,  # 4 MB line buffer for large tool schemas
+            )
+            await self._request(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "aether-pilot", "version": "1.0.0"},
+                },
+            )
+            await self._notify("notifications/initialized", {})
+            resp = await self._request("tools/list", {})
+        except Exception as exc:
+            await self.close()
+            if isinstance(exc, MCPError):
+                raise
+            raise MCPError(f"Failed to start MCP server '{self.config.name}': {exc}") from exc
+
         raw_tools = resp.get("tools", []) if isinstance(resp, dict) else []
         self.tools = [
             MCPToolSpec(
@@ -93,6 +109,7 @@ class MCPStdioClient:
                 await asyncio.wait_for(self._proc.wait(), timeout=3.0)
             except asyncio.TimeoutError:
                 self._proc.kill()
+                await self._proc.wait()
         self._proc = None
 
     async def _notify(self, method: str, params: dict[str, Any]) -> None:
@@ -114,11 +131,16 @@ class MCPStdioClient:
             await self._proc.stdin.drain()
 
             while True:
-                line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=20.0)
+                try:
+                    line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=20.0)
+                except asyncio.TimeoutError as exc:
+                    raise MCPError(
+                        f"Timed out waiting for MCP server '{self.config.name}' ({method})."
+                    ) from exc
                 if not line:
                     raise MCPError(f"MCP server '{self.config.name}' closed stdout unexpectedly.")
                 try:
-                    msg = json.loads(line.decode("utf-8"))
+                    msg = json.loads(line.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
                     continue
                 if msg.get("id") != req_id:
@@ -148,8 +170,11 @@ class MCPManager:
         lines: list[str] = []
         for client in self._clients.values():
             for tool in client.tools:
+                props = tool.input_schema.get("properties", {}) if isinstance(tool.input_schema, dict) else {}
+                arg_names = ", ".join(props.keys()) if isinstance(props, dict) and props else ""
+                args_hint = f" (args: {arg_names})" if arg_names else ""
                 desc = f" — {tool.description}" if tool.description else ""
-                lines.append(f"- server='{tool.server}', tool='{tool.name}'{desc}")
+                lines.append(f"- server='{tool.server}', tool='{tool.name}'{args_hint}{desc}")
         return "\n".join(lines)
 
     async def call(self, server: str, tool: str, arguments: dict[str, Any]) -> str:
@@ -159,6 +184,6 @@ class MCPManager:
         return await client.call_tool(tool, arguments)
 
     async def close_all(self) -> None:
-        for client in self._clients.values():
+        for client in list(self._clients.values()):
             await client.close()
         self._clients.clear()

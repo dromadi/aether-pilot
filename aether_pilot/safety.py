@@ -1,7 +1,8 @@
 """Safety guardrails for Aether Pilot.
 
 Implements Skydive-inspired human-in-the-loop safety:
-- Risk classification (SAFE / CONFIRM / BLOCKED) for UI & shell actions
+- Risk classification (SAFE / CONFIRM / BLOCKED) across UI, Hotkey, Shell, MCP, and Type actions
+- Secret exfiltration & catastrophic OS command blocking
 - Double-Esc emergency stop detector (press Esc twice within 1 second)
 - Mouse-takeover detector (pauses agent automatically if the user grabs the mouse)
 """
@@ -11,18 +12,22 @@ from __future__ import annotations
 import math
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Optional
+from typing import Optional
 
 from aether_pilot.actions import (
+    CallMCPAction,
     ClickAction,
     DoubleClickAction,
     DragAction,
     HotkeyAction,
+    LongPressAction,
     PilotAction,
     RightClickAction,
     RunShellAction,
+    TypeAction,
 )
 
 
@@ -38,17 +43,34 @@ class SafetyVerdict:
     reason: str = ""
 
 
-# Shell patterns that are unconditionally blocked
+# Shell patterns that are unconditionally blocked (destructive OS/disk wipes & secret theft)
 _BLOCKED_SHELL_PATTERNS = [
-    re.compile(r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)\s+(/|\*|~)", re.IGNORECASE),
-    re.compile(r"\b(mkfs|dd\s+if=|format\s+[a-z]:|shutdown|reboot|poweroff)\b", re.IGNORECASE),
+    re.compile(
+        r"\brm\b(?=.*(?:-[a-zA-Z]*r|--recursive))(?=.*(?:-[a-zA-Z]*f|--force)).*(?:\s/(?:\s|$|[a-z]+)|--no-preserve-root|\s~|\s\*)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|dd\s+if=|format\s+[a-z]:|format-volume|cipher\s+/w|shutdown|reboot|poweroff|halt|init\s+[06])\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:rd|rmdir)\s+/s\s+/q\s+[a-z]:\\",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\.aether-pilot[/\\]config\.json",
+        re.IGNORECASE,
+    ),
     re.compile(r":\(\)\s*\{\s*:\|:\s*&\s*\};:"),  # fork bomb
 ]
 
 # Shell patterns that require explicit human confirmation
 _CONFIRM_SHELL_PATTERNS = [
-    re.compile(r"\b(rm|del|rmdir|remove-item|sudo|chmod|chown|kill|taskkill|git\s+push)\b", re.IGNORECASE),
-    re.compile(r"\b(curl|wget)\b.*\|\s*(sh|bash|zsh)", re.IGNORECASE),
+    re.compile(
+        r"\b(rm|del|rmdir|remove-item|sudo|su|chmod|chown|kill|pkill|taskkill|git\s+push|git\s+reset|reg\s+delete)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(curl|wget|Invoke-WebRequest)\b.*\|\s*(sh|bash|zsh|pwsh|powershell)", re.IGNORECASE),
 ]
 
 # UI button/target labels that represent irreversible or sensitive actions
@@ -58,9 +80,12 @@ _RISKY_UI_KEYWORDS = (
     "erase",
     "destroy",
     "permanently",
+    "uninstall",
+    "revoke",
     "send",
     "submit",
     "publish",
+    "deploy",
     "pay",
     "purchase",
     "checkout",
@@ -68,11 +93,32 @@ _RISKY_UI_KEYWORDS = (
     "confirm order",
     "place order",
     "format",
+    "factory reset",
     "hapus",
     "kirim",
     "bayar",
     "belanja",
+    "uninstall",
+    "publikasikan",
+)
+
+# Mutating / sensitive MCP tool name prefixes or substrings requiring confirmation
+_RISKY_MCP_KEYWORDS = (
+    "delete",
+    "remove",
+    "drop",
+    "destroy",
+    "write",
+    "overwrite",
+    "exec",
+    "shell",
+    "run_command",
+    "send",
+    "publish",
+    "merge",
+    "push",
     "transfer",
+    "pay",
 )
 
 # Risky keyboard shortcuts
@@ -82,6 +128,9 @@ _RISKY_HOTKEYS = {
     frozenset({"command", "q"}),
     frozenset({"ctrl", "alt", "delete"}),
     frozenset({"shift", "delete"}),
+    frozenset({"command", "backspace"}),
+    frozenset({"cmd", "backspace"}),
+    frozenset({"command", "option", "backspace"}),
 }
 
 
@@ -99,13 +148,14 @@ class SafetyPolicy:
         self.click_approval_mode = click_approval_mode
 
     def evaluate(self, action: PilotAction) -> SafetyVerdict:
+        # 1. Shell commands: always check unconditional blocklist first
         if isinstance(action, RunShellAction):
             cmd = action.command.strip()
             for pat in _BLOCKED_SHELL_PATTERNS:
                 if pat.search(cmd):
                     return SafetyVerdict(
                         RiskLevel.BLOCKED,
-                        f"Destructive shell command blocked: {cmd}",
+                        f"Destructive or restricted shell command blocked: {cmd}",
                     )
             if not self.allow_shell_tool:
                 return SafetyVerdict(
@@ -125,11 +175,40 @@ class SafetyPolicy:
                 )
             return SafetyVerdict(RiskLevel.SAFE)
 
-        # Strict Click Approval Mode (inspired by Valen-Team/open-skydive)
+        # 2. Prevent typing destructive shell payloads directly into an open terminal
+        if isinstance(action, TypeAction):
+            for pat in _BLOCKED_SHELL_PATTERNS:
+                if pat.search(action.text):
+                    return SafetyVerdict(
+                        RiskLevel.BLOCKED,
+                        "Blocked typing destructive/restricted command text.",
+                    )
+            if self.confirm_risky_actions and action.press_enter:
+                for pat in _CONFIRM_SHELL_PATTERNS:
+                    if pat.search(action.text):
+                        return SafetyVerdict(
+                            RiskLevel.CONFIRM,
+                            f"Confirm typing & executing command-like text: {action.text[:80]}",
+                        )
+
+        # 3. MCP tool calls: confirm mutating/destructive external tools
+        if isinstance(action, CallMCPAction) and self.confirm_risky_actions:
+            tool_lower = action.tool.lower().strip()
+            for kw in _RISKY_MCP_KEYWORDS:
+                if kw in tool_lower:
+                    return SafetyVerdict(
+                        RiskLevel.CONFIRM,
+                        f"Confirm MCP tool call '{action.server}.{action.tool}'",
+                    )
+
+        # 4. Strict Click Approval Mode (inspired by Valen-Team/open-skydive)
         if self.click_approval_mode and isinstance(
-            action, (ClickAction, DoubleClickAction, RightClickAction, DragAction)
+            action,
+            (ClickAction, DoubleClickAction, RightClickAction, LongPressAction, DragAction),
         ):
-            target = action.label or f"({getattr(action, 'x', getattr(action, 'start_x', 0))}, {getattr(action, 'y', getattr(action, 'start_y', 0))})"
+            x = getattr(action, "x", getattr(action, "start_x", 0))
+            y = getattr(action, "y", getattr(action, "start_y", 0))
+            target = action.label or f"({x}, {y})"
             return SafetyVerdict(
                 RiskLevel.CONFIRM,
                 f"Approve {action.type.value} on {target}",
@@ -138,7 +217,11 @@ class SafetyPolicy:
         if not self.confirm_risky_actions:
             return SafetyVerdict(RiskLevel.SAFE)
 
-        if isinstance(action, (ClickAction, DoubleClickAction, RightClickAction)):
+        # 5. Risky UI click / long-press labels
+        if isinstance(
+            action,
+            (ClickAction, DoubleClickAction, RightClickAction, LongPressAction),
+        ):
             label_lower = action.label.lower().strip()
             if label_lower:
                 for kw in _RISKY_UI_KEYWORDS:
@@ -148,6 +231,7 @@ class SafetyPolicy:
                             f"Potentially irreversible UI action: '{action.label}'",
                         )
 
+        # 6. Risky keyboard shortcuts
         if isinstance(action, HotkeyAction):
             normalized = frozenset(k.lower().strip() for k in action.keys)
             if normalized in _RISKY_HOTKEYS:

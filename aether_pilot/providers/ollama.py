@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import httpx
-
 from aether_pilot.actions import AgentPlan
 from aether_pilot.providers.base import (
     BaseProvider,
@@ -26,8 +24,9 @@ class OllamaProvider(BaseProvider):
         model: str = "qwen2.5vl:7b",
         base_url: str = "http://localhost:11434",
         timeout: float = 90.0,
+        max_retries: int = 1,
     ) -> None:
-        super().__init__(api_key="local", model=model, timeout=timeout)
+        super().__init__(api_key="local", model=model, timeout=timeout, max_retries=max_retries)
         self.base_url = base_url.rstrip("/")
 
     async def plan_step(
@@ -39,6 +38,8 @@ class OllamaProvider(BaseProvider):
         custom_instructions: str = "",
         allow_shell: bool = False,
         mcp_tools_doc: str = "",
+        ocr_context: str = "",
+        screen_unchanged: bool = False,
     ) -> AgentPlan:
         system_prompt = build_system_prompt(
             custom_instructions=custom_instructions,
@@ -51,6 +52,8 @@ class OllamaProvider(BaseProvider):
             steering_notes=steering_notes or [],
             monitor_width=frame.monitor.width,
             monitor_height=frame.monitor.height,
+            ocr_context=ocr_context,
+            screen_unchanged=screen_unchanged,
         )
 
         payload = {
@@ -69,18 +72,16 @@ class OllamaProvider(BaseProvider):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(f"{self.base_url}/api/chat", json=payload)
-        except httpx.HTTPError as exc:
+            data = await self._post_json_with_retry(
+                f"{self.base_url}/api/chat",
+                json_payload=payload,
+            )
+        except ProviderError as exc:
             raise ProviderError(
-                f"Cannot reach local Ollama at {self.base_url}. "
-                f"Make sure Ollama is running (`ollama serve`) and model `{self.model}` is pulled. ({exc})"
+                f"Ollama error at {self.base_url} (ensure `ollama serve` is running and "
+                f"`ollama pull {self.model}` succeeded): {exc}"
             ) from exc
 
-        if resp.status_code >= 400:
-            raise ProviderError(f"Ollama error ({resp.status_code}): {resp.text[:400]}")
-
-        data = resp.json()
         try:
             text = data["message"]["content"]
         except (KeyError, TypeError) as exc:

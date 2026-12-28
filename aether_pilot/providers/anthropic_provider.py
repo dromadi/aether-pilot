@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import httpx
-
 from aether_pilot.actions import AgentPlan
 from aether_pilot.providers.base import (
     BaseProvider,
-    ProviderError,
     StepHistoryItem,
     build_system_prompt,
     build_user_prompt,
@@ -17,7 +14,7 @@ from aether_pilot.screen import ScreenFrame
 
 
 class AnthropicProvider(BaseProvider):
-    """Calls Anthropic Messages API with JPEG vision blocks."""
+    """Calls Anthropic Messages API with JPEG vision blocks, pooling & retries."""
 
     name = "anthropic"
     API_URL = "https://api.anthropic.com/v1/messages"
@@ -32,6 +29,8 @@ class AnthropicProvider(BaseProvider):
         custom_instructions: str = "",
         allow_shell: bool = False,
         mcp_tools_doc: str = "",
+        ocr_context: str = "",
+        screen_unchanged: bool = False,
     ) -> AgentPlan:
         self._require_key()
         system_prompt = build_system_prompt(custom_instructions, allow_shell, mcp_tools_doc)
@@ -41,6 +40,8 @@ class AnthropicProvider(BaseProvider):
             steering_notes=steering_notes or [],
             monitor_width=frame.monitor.width,
             monitor_height=frame.monitor.height,
+            ocr_context=ocr_context,
+            screen_unchanged=screen_unchanged,
         )
 
         headers = {
@@ -71,16 +72,11 @@ class AnthropicProvider(BaseProvider):
             ],
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(self.API_URL, headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Anthropic network error: {exc}") from exc
-
-        if resp.status_code >= 400:
-            raise ProviderError(f"Anthropic API error ({resp.status_code}): {resp.text[:400]}")
-
-        data = resp.json()
+        data = await self._post_json_with_retry(
+            self.API_URL,
+            headers=headers,
+            json_payload=payload,
+        )
         try:
             text_blocks = [
                 block["text"]
@@ -89,6 +85,6 @@ class AnthropicProvider(BaseProvider):
             ]
             text = "\n".join(text_blocks)
         except (KeyError, TypeError) as exc:
-            raise ProviderError(f"Unexpected Anthropic response shape: {data}") from exc
+            raise self._safe_error(f"Unexpected Anthropic response shape: {data}") from exc
 
         return extract_plan_from_text(text)

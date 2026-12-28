@@ -1,21 +1,25 @@
-"""CLI and desktop entry point for Aether Pilot."""
+"""CLI and desktop entry point for Aether Pilot v1.0."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 
 from aether_pilot import __app_name__, __version__
 from aether_pilot.agent import AetherAgent, AgentEvent
+from aether_pilot.audit_log import AuditLogger
 from aether_pilot.config import (
+    DEFAULT_MODELS,
     ActionSpeed,
     AetherConfig,
-    DEFAULT_MODELS,
     ProviderName,
     STTBackend,
     TargetMode,
+    TTSBackend,
 )
+from aether_pilot.doctor import format_doctor_report, run_doctor_checks
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -25,9 +29,27 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"{__app_name__} {__version__}")
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Run system & security self-audit and exit.",
+    )
+    parser.add_argument(
+        "--audit-log",
+        type=int,
+        nargs="?",
+        const=20,
+        metavar="N",
+        help="Print the last N security audit trail entries (default 20) and exit.",
+    )
+    parser.add_argument(
         "--cli",
         metavar="GOAL",
         help="Run a single goal in headless terminal mode (without launching the PySide6 HUD).",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Use full-duplex Gemini Live WebSocket streaming mode.",
     )
     parser.add_argument(
         "--provider",
@@ -60,22 +82,53 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=[s.value for s in STTBackend],
         help="Override voice STT backend (auto, local_whisper, gemini, openai).",
     )
+    parser.add_argument(
+        "--tts",
+        choices=[t.value for t in TTSBackend],
+        help="Override Jarvis voice TTS output (off, system, openai).",
+    )
+    parser.add_argument(
+        "--no-ocr",
+        action="store_true",
+        help="Disable local Screen OCR grounding.",
+    )
     return parser
 
 
-async def _run_cli(goal: str, config: AetherConfig) -> int:
+async def _prompt_cli_confirm(reason: str) -> bool:
+    if not sys.stdin or not sys.stdin.isatty():
+        print(f"\n[Non-interactive stdin] Auto-denying action: {reason}", flush=True)
+        return False
+    try:
+        ans = await asyncio.to_thread(
+            input,
+            f"\n[Confirmation Required] {reason}\nAllow this action? [y/N]: ",
+        )
+        return ans.strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+async def _run_cli(goal: str, config: AetherConfig, live_mode: bool = False) -> int:
     def on_event(event: AgentEvent) -> None:
-        step = f"[step {event.step}] " if event.step else ""
+        lat = event.metadata.get("latency_ms")
+        lat_tag = f" {lat}ms" if lat else ""
+        step = f"[step {event.step}{lat_tag}] " if event.step else ""
         print(f"{step}[{event.kind.value}] {event.message}", flush=True)
 
-    async def on_confirm(action, reason: str) -> bool:
-        ans = input(f"\n⚠️  {reason}\nAllow this action? [y/N]: ").strip().lower()
-        return ans in ("y", "yes")
+    async def on_confirm(action, reason: str) -> bool:  # noqa: ARG001
+        return await _prompt_cli_confirm(reason)
 
     agent = AetherAgent(config=config, on_event=on_event, on_confirm=on_confirm)
-    summary = await agent.run(goal)
-    print(f"\nResult: {summary}")
-    return 0
+    try:
+        if live_mode:
+            summary = await agent.run_live(goal)
+        else:
+            summary = await agent.run(goal)
+        print(f"\nResult: {summary}")
+        return 0
+    finally:
+        await agent.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -98,13 +151,31 @@ def main(argv: list[str] | None = None) -> int:
         config.click_approval_mode = True
     if args.stt:
         config.stt_backend = STTBackend(args.stt)
+    if args.tts:
+        config.tts_backend = TTSBackend(args.tts)
+    if args.no_ocr:
+        config.enable_ocr_context = False
+
+    if args.doctor:
+        print(format_doctor_report(run_doctor_checks(config)))
+        return 0
+
+    if args.audit_log is not None:
+        logger = AuditLogger(secrets=config.all_secrets())
+        entries = logger.read_recent(limit=args.audit_log)
+        if not entries:
+            print("No audit log entries recorded yet.")
+        else:
+            for item in entries:
+                print(json.dumps(item, ensure_ascii=False))
+        return 0
 
     if args.cli:
-        return asyncio.run(_run_cli(args.cli, config))
+        return asyncio.run(_run_cli(args.cli, config, live_mode=args.live))
 
     from aether_pilot.ui.app import AetherDesktopApp
 
-    app = AetherDesktopApp(config=config)
+    app = AetherDesktopApp(config=config, live_mode=args.live)
     return app.run()
 
 

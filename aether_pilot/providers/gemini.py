@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import httpx
-
 from aether_pilot.actions import AgentPlan
 from aether_pilot.providers.base import (
     BaseProvider,
-    ProviderError,
     StepHistoryItem,
     build_system_prompt,
     build_user_prompt,
@@ -17,7 +14,7 @@ from aether_pilot.screen import ScreenFrame
 
 
 class GeminiProvider(BaseProvider):
-    """Calls Google Gemini's generateContent API with JSON mode & inline JPEG vision."""
+    """Calls Google Gemini's generateContent API with JSON mode, pooling & retries."""
 
     name = "gemini"
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -31,6 +28,8 @@ class GeminiProvider(BaseProvider):
         custom_instructions: str = "",
         allow_shell: bool = False,
         mcp_tools_doc: str = "",
+        ocr_context: str = "",
+        screen_unchanged: bool = False,
     ) -> AgentPlan:
         self._require_key()
         system_prompt = build_system_prompt(custom_instructions, allow_shell, mcp_tools_doc)
@@ -40,6 +39,8 @@ class GeminiProvider(BaseProvider):
             steering_notes=steering_notes or [],
             monitor_width=frame.monitor.width,
             monitor_height=frame.monitor.height,
+            ocr_context=ocr_context,
+            screen_unchanged=screen_unchanged,
         )
 
         url = f"{self.BASE_URL}/{self.model}:generateContent"
@@ -65,23 +66,14 @@ class GeminiProvider(BaseProvider):
             },
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(
-                    url,
-                    params={"key": self.api_key},
-                    json=payload,
-                )
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Gemini network error: {exc}") from exc
-
-        if resp.status_code >= 400:
-            raise ProviderError(f"Gemini API error ({resp.status_code}): {resp.text[:400]}")
-
-        data = resp.json()
+        data = await self._post_json_with_retry(
+            url,
+            params={"key": self.api_key},
+            json_payload=payload,
+        )
         try:
             text = data["candidates"][0]["content"]["parts"][0]["text"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderError(f"Unexpected Gemini response shape: {data}") from exc
+            raise self._safe_error(f"Unexpected Gemini response shape: {data}") from exc
 
         return extract_plan_from_text(text)

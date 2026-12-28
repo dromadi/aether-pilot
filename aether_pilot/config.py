@@ -2,7 +2,7 @@
 
 Loads settings from (in ascending precedence):
 1. Built-in defaults
-2. User config file (~/.aether-pilot/config.json)
+2. User config file (~/.aether-pilot/config.json) stored with strict 0600 permissions
 3. Environment variables / .env file
 """
 
@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from enum import Enum
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Optional
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
+
+from aether_pilot.audit_log import enforce_private_permissions
 
 
 class ProviderName(str, Enum):
@@ -44,6 +47,12 @@ class STTBackend(str, Enum):
     OPENAI = "openai"
 
 
+class TTSBackend(str, Enum):
+    OFF = "off"
+    SYSTEM = "system"
+    OPENAI = "openai"
+
+
 class MCPServerConfig(BaseModel):
     """Configuration for a stdio Model Context Protocol (MCP) server."""
 
@@ -54,7 +63,7 @@ class MCPServerConfig(BaseModel):
     enabled: bool = True
 
 
-DEFAULT_MODELS: Dict[ProviderName, str] = {
+DEFAULT_MODELS: dict[ProviderName, str] = {
     ProviderName.GEMINI: "gemini-2.5-flash",
     ProviderName.OPENAI: "gpt-4o",
     ProviderName.ANTHROPIC: "claude-sonnet-4-5",
@@ -62,7 +71,7 @@ DEFAULT_MODELS: Dict[ProviderName, str] = {
     ProviderName.OLLAMA: "qwen2.5vl:7b",
 }
 
-SUGGESTED_MODELS: Dict[ProviderName, list[str]] = {
+SUGGESTED_MODELS: dict[ProviderName, list[str]] = {
     ProviderName.GEMINI: [
         "gemini-2.5-flash",
         "gemini-2.5-pro",
@@ -105,41 +114,60 @@ class AetherConfig(BaseModel):
     model: str = DEFAULT_MODELS[ProviderName.GEMINI]
 
     # API Keys (BYOK) & local endpoints
-    gemini_api_key: str = ""
-    openai_api_key: str = ""
-    anthropic_api_key: str = ""
-    openrouter_api_key: str = ""
+    gemini_api_key: str = Field(default="", repr=False)
+    openai_api_key: str = Field(default="", repr=False)
+    anthropic_api_key: str = Field(default="", repr=False)
+    openrouter_api_key: str = Field(default="", repr=False)
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     ollama_base_url: str = "http://localhost:11434"
 
-    # Target device & capture settings
+    # Resilience & retry settings
+    max_retries: int = Field(default=2, ge=0, le=5)
+    request_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+
+    # Target device, OCR & capture settings
     target_mode: TargetMode = TargetMode.DESKTOP
     android_serial: str = ""
     action_speed: ActionSpeed = ActionSpeed.BALANCED
-    monitor_index: int = 1
-    capture_max_width: int = 1280
-    capture_jpeg_quality: int = 75
-    max_steps_per_task: int = 40
-    step_delay_seconds: float = 0.35
+    monitor_index: int = Field(default=1, ge=1)
+    capture_max_width: int = Field(default=1280, ge=320, le=3840)
+    capture_jpeg_quality: int = Field(default=75, ge=30, le=95)
+    enable_ocr_context: bool = True
+    max_steps_per_task: int = Field(default=40, ge=1, le=200)
+    step_delay_seconds: float = Field(default=0.35, ge=0.05, le=5.0)
 
-    # Safety & human-in-the-loop settings
+    # Safety, audit & human-in-the-loop settings
     confirm_risky_actions: bool = True
     click_approval_mode: bool = False  # Strict mode: approve every click with overlay preview
     allow_shell_tool: bool = False
+    enable_audit_log: bool = True
     pause_on_mouse_takeover: bool = True
-    mouse_takeover_threshold_px: int = 40
-    double_esc_window_seconds: float = 1.0
+    mouse_takeover_threshold_px: int = Field(default=40, ge=5, le=500)
+    double_esc_window_seconds: float = Field(default=1.0, ge=0.2, le=3.0)
 
     # MCP servers (optional)
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
 
-    # UI & voice settings
+    # UI, voice STT & Jarvis TTS settings
     toggle_hotkey: str = "<ctrl>+<shift>+<space>"
     show_overlay_annotations: bool = True
     stt_backend: STTBackend = STTBackend.AUTO
+    tts_backend: TTSBackend = TTSBackend.OFF
     whisper_model_size: str = "base"
     voice_language: str = "id"
     custom_instructions: str = ""
+
+    def all_secrets(self) -> tuple[str, ...]:
+        return tuple(
+            k.strip()
+            for k in (
+                self.gemini_api_key,
+                self.openai_api_key,
+                self.anthropic_api_key,
+                self.openrouter_api_key,
+            )
+            if k and k.strip()
+        )
 
     def active_api_key(self, provider: Optional[ProviderName] = None) -> str:
         target = provider or self.provider
@@ -165,22 +193,38 @@ class AetherConfig(BaseModel):
         return {"move_duration": 0.22, "type_interval": 0.015, "post_delay": 0.30}
 
     def save(self, path: Optional[Path] = None) -> Path:
+        """Atomically persist config with strict 0600 owner-only file permissions."""
         target = path or default_config_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(self.model_dump(mode="json"), indent=2),
-            encoding="utf-8",
+        enforce_private_permissions(target.parent, is_dir=True)
+
+        payload = json.dumps(self.model_dump(mode="json"), indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".config-",
+            suffix=".tmp",
+            dir=str(target.parent),
         )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            enforce_private_permissions(tmp_path, is_dir=False)
+            os.replace(tmp_path, target)
+            enforce_private_permissions(target, is_dir=False)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
         return target
 
     @classmethod
-    def load(cls, path: Optional[Path] = None, load_env: bool = True) -> "AetherConfig":
+    def load(cls, path: Optional[Path] = None, load_env: bool = True) -> AetherConfig:
         if load_env:
             load_dotenv(override=False)
 
         data: dict = {}
         target = path or default_config_path()
         if target.exists():
+            enforce_private_permissions(target, is_dir=False)
             try:
                 data = json.loads(target.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
@@ -198,6 +242,7 @@ class AetherConfig(BaseModel):
             "AETHER_ACTION_SPEED": "action_speed",
             "AETHER_TARGET_MODE": "target_mode",
             "AETHER_STT_BACKEND": "stt_backend",
+            "AETHER_TTS_BACKEND": "tts_backend",
         }
         for env_key, field_name in env_map.items():
             val = os.getenv(env_key)

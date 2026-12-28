@@ -1,26 +1,34 @@
-# Aether Pilot
+# Aether Pilot v1.0
 
-**All-in-one open-source real-time voice & vision computer-use agent** — bringing together the best ideas from OpenAI Skydive, Opensky, Freefall, Open Skydive, openSkydive (MCP), and Freedive into one unified **Python + PySide6** app.
+**Production-grade, open-source real-time voice & vision computer-use agent** — uniting the best capabilities of OpenAI Skydive, Opensky, Freefall, Open Skydive, openSkydive (MCP), and Freedive into a single hardened **Python + PySide6** suite for **Windows, macOS, Linux, and Android**.
 
 ---
 
-## All-in-One Features
+## Key Capabilities
 
-- **Cloud + 100% Local Offline AI:**
-  - **Google Gemini** (`gemini-2.5-flash` / `gemini-2.5-pro`) + **Gemini Live WebSocket** full-duplex streaming helper
+- **5 Pluggable AI Brains (Cloud + 100% Offline):**
+  - **Google Gemini** (`gemini-2.5-flash` / `gemini-2.5-pro`) + **Gemini Live WebSocket** (`--live`) full-duplex streaming
   - **OpenAI** (`gpt-4o` / `gpt-4.1`)
   - **Anthropic Claude** (`claude-sonnet-4-5` / `claude-opus-4-1`)
-  - **OpenRouter** (100+ vision models with one key)
+  - **OpenRouter** (100+ vision models with one API key)
   - **Ollama (100% Local & Free)** — run `qwen2.5vl:7b`, `llama3.2-vision:11b`, or `gemma3:12b` completely offline!
-- **Voice + Text in One Session:** Speak commands with **Local Offline Whisper** (`faster-whisper`), **Gemini Audio**, or **OpenAI Whisper** — and steer/redirect the agent *mid-task* at any time.
-- **Desktop + Android ADB Pilot Mode:** Control Windows, macOS, and Linux desktops — or flip to **Android ADB mode** (`--android`) to control a connected Android phone using the exact same AI brain!
-- **MCP (Model Context Protocol) Tool Bridge:** Connect stdio MCP servers in `~/.aether-pilot/config.json` so Aether Pilot can call external tools directly instead of slow pixel-clicking.
-- **Transparent On-Screen Overlay:** Draws glowing cyan click ripples, highlight boxes, pointer arrows, floating notes, and amber **Click Approval target crosshairs** directly over any app.
-- **Human-in-the-Loop Safety:**
-  - **Double-`Esc` Emergency Stop** (press `Esc` twice within 1 second)
-  - **Mouse Takeover Detection** (move your mouse → instant auto-pause)
-  - **Strict Click Approval Mode** (optional: preview an amber crosshair on screen and click *Allow/Deny* before every click)
-  - **Risky Action Guardrails** (auto-confirm before *Delete, Send, Pay, Transfer, Hapus, Kirim, Bayar*, or shell commands)
+- **Two-Way Voice (STT + Jarvis TTS) & Live Mid-Task Steering:**
+  - Speak commands via **Local Offline Whisper** (`faster-whisper`), **Gemini Audio**, or **OpenAI Whisper**.
+  - Optional **Jarvis Voice Output (`--tts system`)** speaks concise real-time updates with instant barge-in interruption when you speak or redirect mid-task.
+- **Sniper-Accurate Vision (HiDPI + Local OCR + Perceptual Diffing):**
+  - Normalized `0..1000` coordinate grid with automatic **Retina / 4K HiDPI logical-pixel scaling**.
+  - **Local Screen OCR Grounding** (via RapidOCR or Tesseract) feeds exact `(x, y)` text anchors to the model without cloud data leakage.
+  - **64-bit Perceptual `dHash` Diffing** automatically warns the AI when an action leaves the screen unchanged so it adapts instead of looping.
+- **Desktop + Android ADB Pilot Mode:**
+  - Control Windows, macOS, and Linux apps (including full Unicode/multi-line clipboard paste fallback), or pass `--android` to pilot an Android phone over USB/Wi-Fi ADB!
+- **MCP (Model Context Protocol) Bridge:**
+  - Connect local stdio MCP servers so Aether Pilot invokes external tools directly via JSON-RPC 2.0.
+- **Transparent Click-Through Overlay, System Tray & Live Telemetry HUD:**
+  - Glowing cyan click ripples, animated drag trajectory arrows, highlight boxes, pointer notes, amber **Click Approval target crosshairs**, System Tray quick menu, and a collapsible Live Activity & Latency Drawer.
+- **Hardened Security & Human-in-the-Loop Safety:**
+  - Atomic `0600` owner-only config & append-only JSONL security audit trail (`~/.aether-pilot/audit.jsonl`) with automatic secret redaction.
+  - Environment secret scrubbing on child shell & MCP processes + sanitized Android ADB text input.
+  - **Double-`Esc`** emergency stop, **Mouse Takeover** auto-pause, **Risky Action Confirmation** (UI, Hotkeys, Shell, Type, MCP), and **Strict Click Approval Mode** (`--click-approval`).
 
 ---
 
@@ -33,42 +41,40 @@ git clone https://github.com/dromadi/aether-pilot.git
 cd aether-pilot
 
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS / Linux:
-source .venv/bin/activate
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
 
-# Install with voice + local Whisper + Gemini Live support
+# Core + Voice + Local Whisper + RapidOCR + Gemini Live
 pip install -e ".[all]"
 ```
 
-### 2. Run Aether Pilot
+### 2. Run System & Security Self-Audit
 
 ```bash
-# Launch the floating Jarvis HUD + transparent overlay
-aether-pilot
-
-# Run 100% offline with local Ollama (no API key needed!)
-ollama pull qwen2.5vl:7b
-aether-pilot --provider ollama --model qwen2.5vl:7b
-
-# Run with Strict Click Approval Mode
-aether-pilot --click-approval
-
-# Control a connected Android phone via ADB
-aether-pilot --android --cli "Open Settings and check battery level"
+aether-pilot --doctor
 ```
 
----
+### 3. Launch Aether Pilot
 
-## Shortcuts & Controls
+```bash
+# Floating Jarvis HUD + System Tray + Transparent Overlay
+aether-pilot
 
-| Control | Action |
-| --- | --- |
-| `Ctrl + Shift + Space` | Show / hide the floating Aether Pilot HUD |
-| `Esc` × 2 (within 1s) | Emergency stop immediately |
-| Move your mouse | Auto-pause (human takeover) |
-| Type while running | Live mid-task steering / redirection |
+# 100% Offline & Free (Ollama VLM + Local Whisper STT + Native Jarvis TTS)
+ollama pull qwen2.5vl:7b
+aether-pilot --provider ollama --model qwen2.5vl:7b --stt local_whisper --tts system
+
+# Full-Duplex Gemini Live WebSocket Streaming Mode
+aether-pilot --live
+
+# Strict Click Approval Mode (amber crosshair preview before every click)
+aether-pilot --click-approval
+
+# Android Phone Pilot via ADB
+aether-pilot --android --cli "Open Settings and check battery level"
+
+# View recent redacted security audit logs
+aether-pilot --audit-log 25
+```
 
 ---
 
@@ -76,26 +82,32 @@ aether-pilot --android --cli "Open Settings and check battery level"
 
 ```text
 aether_pilot/
-├── actions.py           # Typed PilotAction schema (GUI, overlay, shell, MCP)
-├── config.py            # Multi-provider, Ollama, Android, STT & MCP settings
-├── screen.py            # Fast mss desktop capture & 0..1000 coordinate mapping
-├── android.py           # Android ADB screen capture & touch/swipe/text backend
-├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client & tool manager
-├── safety.py            # Risk guardrails, Click Approval, Double-Esc & takeover
-├── executor.py          # OS input executor with speed profiles & overlay hooks
-├── voice.py             # Mic recorder + Local Whisper / Gemini / OpenAI STT
-├── agent.py             # Real-time loop with live steering, MCP & Android support
-├── providers/           # Gemini, Gemini Live WS, OpenAI, Anthropic, OpenRouter, Ollama
-└── ui/                  # PySide6 transparent ScreenOverlay, FloatingHUD & SettingsDialog
+├── actions.py           # Typed PilotAction schema (Click, LongPress, Drag, Clipboard, MCP, Shell, Overlay)
+├── audit_log.py         # Secret redactor, 0600 file guard & append-only JSONL audit logger
+├── config.py            # Atomic 0600 multi-provider, Ollama, Android, OCR, STT/TTS & MCP config
+├── doctor.py            # System health & security posture self-audit (--doctor)
+├── screen.py            # Fast mss capture, Retina/HiDPI scaling & 64-bit perceptual dHash diffing
+├── ocr.py               # Local screen OCR coordinate grounding (RapidOCR / Tesseract TSV)
+├── tts.py               # Non-blocking Jarvis voice synthesizer with barge-in cancellation
+├── android.py           # Hardened Android ADB screen capture & shell-safe touch/text backend
+├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
+├── safety.py            # Multi-layer risk policy (UI, Hotkeys, Type, MCP, Shell), Double-Esc & takeover
+├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
+├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
+├── agent.py             # Real-time & Gemini Live loops with OCR, audit, TTS & stuck-screen hints
+├── providers/           # Pooled & retried adapters: Gemini, Gemini Live WS, OpenAI, Anthropic, OpenRouter, Ollama
+└── ui/                  # PySide6 ScreenOverlay, FloatingHUD (with Log Drawer), SystemTray & Tabbed Settings
 ```
 
-## Development & Tests
+## Development & Verification
 
 ```bash
 pip install -e ".[dev]"
-pytest
+ruff check aether_pilot tests
+pytest -v
 ```
 
-## License
+## Security & License
 
-MIT License — see [LICENSE](LICENSE).
+- Security policy & threat model: [SECURITY.md](SECURITY.md)
+- MIT License — see [LICENSE](LICENSE)

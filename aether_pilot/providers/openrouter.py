@@ -16,6 +16,7 @@ class OpenRouterProvider(OpenAIProvider):
         model: str,
         base_url: str = "https://openrouter.ai/api/v1",
         timeout: float = 45.0,
+        max_retries: int = 2,
     ) -> None:
         super().__init__(
             api_key=api_key,
@@ -26,4 +27,5 @@ class OpenRouterProvider(OpenAIProvider):
                 "X-Title": "Aether Pilot",
             },
             timeout=timeout,
+            max_retries=max_retries,
         )

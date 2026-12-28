@@ -1,25 +1,31 @@
 """OS input executor for Aether Pilot.
 
-Translates validated PilotActions into real mouse, keyboard, overlay, and shell
-operations while respecting action speed profiles and user mouse takeover.
+Translates validated PilotActions into real mouse, keyboard, clipboard, overlay,
+and sanitized shell operations while respecting action speed profiles, Unicode
+clipboard fallback, macOS/Windows modifier normalization, and user mouse takeover.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional, Protocol
+from typing import Optional, Protocol
 
 from aether_pilot.actions import (
     AnnotateAction,
     AskUserAction,
     ClearAnnotationsAction,
     ClickAction,
+    ClipboardAction,
     DoneAction,
     DoubleClickAction,
     DragAction,
     HotkeyAction,
+    LongPressAction,
     MoveAction,
     PilotAction,
     PressKeyAction,
@@ -38,6 +44,79 @@ class UserTakeoverError(RuntimeError):
     """Raised when the human user moves the mouse to take over control."""
 
 
+# Sensitive env vars stripped from child `RunShellAction` processes
+_SENSITIVE_ENV_KEYS = {
+    "GEMINI_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENROUTER_API_KEY",
+}
+
+
+def normalize_key_for_platform(key: str) -> str:
+    """Normalize cross-platform modifier names for pyautogui."""
+    k = key.lower().strip()
+    if sys.platform == "darwin":
+        if k in ("cmd", "super", "meta", "win"):
+            return "command"
+        if k == "alt":
+            return "option"
+    else:
+        if k in ("cmd", "command"):
+            return "ctrl"
+        if k in ("super", "meta"):
+            return "win"
+    return k
+
+
+def primary_modifier_key() -> str:
+    return "command" if sys.platform == "darwin" else "ctrl"
+
+
+def copy_text_to_clipboard(text: str) -> bool:
+    """Copy Unicode text to the OS clipboard using Qt (if active) or native OS tools."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+
+        app = QGuiApplication.instance()
+        if app is not None:
+            cb = QGuiApplication.clipboard()
+            if cb is not None:
+                cb.setText(text)
+                return True
+    except Exception:
+        pass
+
+    cmds: list[list[str]] = []
+    if sys.platform == "darwin":
+        cmds.append(["pbcopy"])
+    elif os.name == "nt":
+        cmds.append(["clip"])
+    else:
+        cmds.extend(
+            [
+                ["wl-copy"],
+                ["xclip", "-selection", "clipboard"],
+                ["xsel", "--clipboard", "--input"],
+            ]
+        )
+
+    for cmd in cmds:
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return True
+        except (FileNotFoundError, subprocess.SubprocessError):
+            continue
+    return False
+
+
 class InputBackend(Protocol):
     """Abstract OS input backend (allows clean mocking in headless tests)."""
 
@@ -52,7 +131,7 @@ class InputBackend(Protocol):
 
 
 class PyAutoGUIBackend:
-    """Real cross-platform OS input backend via pyautogui."""
+    """Real cross-platform OS input backend via pyautogui with Unicode paste fallback."""
 
     def __init__(self) -> None:
         import pyautogui
@@ -79,18 +158,38 @@ class PyAutoGUIBackend:
         self._pg.moveTo(x, y, duration=duration, tween=self._pg.easeOutQuad)
         self._pg.click(x=x, y=y, clicks=clicks, button=button)
 
+    def long_press(self, x: int, y: int, duration: float = 0.8) -> None:
+        self._pg.moveTo(x, y, duration=0.12, tween=self._pg.easeOutQuad)
+        self._pg.mouseDown(x=x, y=y, button="left")
+        try:
+            time.sleep(max(0.2, duration))
+        finally:
+            self._pg.mouseUp(x=x, y=y, button="left")
+
     def drag(self, sx: int, sy: int, ex: int, ey: int, duration: float) -> None:
         self._pg.moveTo(sx, sy, duration=min(0.15, duration))
         self._pg.dragTo(ex, ey, duration=max(0.15, duration), button="left")
 
     def write(self, text: str, interval: float) -> None:
+        if not text:
+            return
+        # pyautogui.write drops non-ASCII characters; paste via clipboard when non-ASCII
+        if not text.isascii() or "\n" in text:
+            if copy_text_to_clipboard(text):
+                time.sleep(0.04)
+                self._pg.hotkey(primary_modifier_key(), "v")
+                return
         self._pg.write(text, interval=interval)
 
+    def set_clipboard(self, text: str) -> bool:
+        return copy_text_to_clipboard(text)
+
     def press(self, key: str) -> None:
-        self._pg.press(key)
+        self._pg.press(normalize_key_for_platform(key))
 
     def hotkey(self, keys: list[str]) -> None:
-        self._pg.hotkey(*keys)
+        norm_keys = [normalize_key_for_platform(k) for k in keys]
+        self._pg.hotkey(*norm_keys)
 
     def scroll(self, direction: str, amount: int, x: Optional[int], y: Optional[int]) -> None:
         if x is not None and y is not None:
@@ -115,13 +214,14 @@ class ExecutionOutcome:
 
 
 class ActionExecutor:
-    """Executes PilotActions on the desktop with overlay hooks and takeover checks."""
+    """Executes PilotActions on desktop or Android with overlay hooks and takeover checks."""
 
     def __init__(
         self,
         config: AetherConfig,
         backend: Optional[InputBackend] = None,
         on_click_visual: Optional[Callable[[int, int, str], None]] = None,
+        on_drag_visual: Optional[Callable[[int, int, int, int, str], None]] = None,
         on_annotate: Optional[Callable[[AnnotateAction, MonitorBounds], None]] = None,
         on_clear_annotations: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -129,6 +229,7 @@ class ActionExecutor:
         self._backend = backend
         self.takeover = MouseTakeoverDetector(threshold_px=config.mouse_takeover_threshold_px)
         self.on_click_visual = on_click_visual
+        self.on_drag_visual = on_drag_visual
         self.on_annotate = on_annotate
         self.on_clear_annotations = on_clear_annotations
 
@@ -137,6 +238,10 @@ class ActionExecutor:
         if self._backend is None:
             self._backend = PyAutoGUIBackend()
         return self._backend
+
+    def set_backend(self, backend: Optional[InputBackend]) -> None:
+        self._backend = backend
+        self.reset_takeover()
 
     def reset_takeover(self) -> None:
         self.takeover.reset()
@@ -163,9 +268,11 @@ class ActionExecutor:
                 ClickAction,
                 DoubleClickAction,
                 RightClickAction,
+                LongPressAction,
                 MoveAction,
                 DragAction,
                 TypeAction,
+                ClipboardAction,
                 PressKeyAction,
                 HotkeyAction,
                 ScrollAction,
@@ -197,6 +304,21 @@ class ActionExecutor:
             self.takeover.record_agent_position(px, py)
             return ExecutionOutcome(True, f"Right-clicked ({action.x}, {action.y}) {action.label}".strip())
 
+        if isinstance(action, LongPressAction):
+            px, py = monitor.norm_to_pixel(action.x, action.y)
+            if self.on_click_visual:
+                self.on_click_visual(px, py, action.label or "Long press")
+            long_press_fn = getattr(self.backend, "long_press", None)
+            if callable(long_press_fn):
+                long_press_fn(px, py, action.duration)
+            else:
+                self.backend.click(px, py, clicks=1, button="left", duration=move_dur)
+            self.takeover.record_agent_position(px, py)
+            return ExecutionOutcome(
+                True,
+                f"Long-pressed ({action.x}, {action.y}) for {action.duration:.1f}s {action.label}".strip(),
+            )
+
         if isinstance(action, MoveAction):
             px, py = monitor.norm_to_pixel(action.x, action.y)
             self.backend.move_to(px, py, duration=move_dur)
@@ -206,15 +328,31 @@ class ActionExecutor:
         if isinstance(action, DragAction):
             sx, sy = monitor.norm_to_pixel(action.start_x, action.start_y)
             ex, ey = monitor.norm_to_pixel(action.end_x, action.end_y)
+            if self.on_drag_visual:
+                self.on_drag_visual(sx, sy, ex, ey, action.label)
             self.backend.drag(sx, sy, ex, ey, duration=max(0.2, move_dur))
             self.takeover.record_agent_position(ex, ey)
-            return ExecutionOutcome(True, f"Dragged from ({action.start_x},{action.start_y}) to ({action.end_x},{action.end_y})")
+            return ExecutionOutcome(
+                True,
+                f"Dragged from ({action.start_x},{action.start_y}) to ({action.end_x},{action.end_y})",
+            )
 
         if isinstance(action, TypeAction):
+            if action.clear_before:
+                self.backend.hotkey([primary_modifier_key(), "a"])
+                self.backend.press("backspace")
             self.backend.write(action.text, interval=type_int)
             if action.press_enter:
                 self.backend.press("enter")
             return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
+
+        if isinstance(action, ClipboardAction):
+            set_cb = getattr(self.backend, "set_clipboard", copy_text_to_clipboard)
+            copied = bool(set_cb(action.text)) if action.text else True
+            if action.operation == "paste":
+                self.backend.hotkey([primary_modifier_key(), "v"])
+                return ExecutionOutcome(copied, f"Pasted {len(action.text)} chars from clipboard")
+            return ExecutionOutcome(copied, f"Copied {len(action.text)} chars to clipboard")
 
         if isinstance(action, PressKeyAction):
             self.backend.press(action.key)
@@ -248,13 +386,25 @@ class ActionExecutor:
             return ExecutionOutcome(True, "Cleared on-screen annotations")
 
         if isinstance(action, RunShellAction):
-            proc = subprocess.run(
-                action.command,
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            # Strip sensitive API keys from child shell environment
+            sanitized_env = {
+                k: v for k, v in os.environ.items() if k not in _SENSITIVE_ENV_KEYS
+            }
+            try:
+                proc = subprocess.run(
+                    action.command,
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env=sanitized_env,
+                )
+            except subprocess.TimeoutExpired:
+                return ExecutionOutcome(
+                    ok=False,
+                    message="Shell command timed out after 30s",
+                    shell_output="Error: command timed out after 30 seconds.",
+                )
             combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
             combined = combined.strip()[:2000]
             return ExecutionOutcome(

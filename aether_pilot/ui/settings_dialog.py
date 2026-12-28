@@ -1,4 +1,4 @@
-"""Settings dialog for Aether Pilot (multi-provider API keys, Ollama, Android, STT, and safety)."""
+"""Tabbed Settings dialog for Aether Pilot v1.0."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QLineEdit,
     QPlainTextEdit,
+    QSpinBox,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from aether_pilot.config import (
@@ -20,94 +23,169 @@ from aether_pilot.config import (
     ProviderName,
     STTBackend,
     TargetMode,
+    TTSBackend,
 )
 
 
 class SettingsDialog(QDialog):
-    """Modal configuration window for Aether Pilot."""
+    """Modal tabbed configuration window for Aether Pilot."""
 
     def __init__(self, config: AetherConfig, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Aether Pilot — Settings")
-        self.setMinimumWidth(500)
+        self.setMinimumWidth(540)
         self._config = config.model_copy(deep=True)
 
         root = QVBoxLayout(self)
-        form = QFormLayout()
+        tabs = QTabWidget()
+        root.addWidget(tabs)
 
-        # Provider selector (Gemini, OpenAI, Anthropic, OpenRouter, Ollama Local)
+        # --- Tab 1: AI & Models ---
+        ai_tab = QWidget()
+        ai_form = QFormLayout(ai_tab)
+
         self.provider_combo = QComboBox()
         for prov in ProviderName:
-            label = "Ollama (Local Offline)" if prov == ProviderName.OLLAMA else prov.value.capitalize()
+            label = (
+                "Ollama (100% Local Offline)"
+                if prov == ProviderName.OLLAMA
+                else prov.value.capitalize()
+            )
             self.provider_combo.addItem(label, prov.value)
         idx = self.provider_combo.findData(self._config.provider.value)
         if idx >= 0:
             self.provider_combo.setCurrentIndex(idx)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        form.addRow("AI Provider:", self.provider_combo)
+        ai_form.addRow("AI Provider:", self.provider_combo)
 
-        # Model combo (editable so users can enter any custom/new model ID)
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
         self._populate_models(self._config.provider, self._config.model)
-        form.addRow("Model:", self.model_combo)
+        ai_form.addRow("Model:", self.model_combo)
 
-        # Target device mode (Desktop vs Android ADB)
-        self.target_combo = QComboBox()
-        self.target_combo.addItem("Desktop (Windows / macOS / Linux)", TargetMode.DESKTOP.value)
-        self.target_combo.addItem("Android Phone (via ADB)", TargetMode.ANDROID.value)
-        t_idx = self.target_combo.findData(self._config.target_mode.value)
-        if t_idx >= 0:
-            self.target_combo.setCurrentIndex(t_idx)
-        form.addRow("Target Device:", self.target_combo)
-
-        # STT backend selector
-        self.stt_combo = QComboBox()
-        for stt in STTBackend:
-            self.stt_combo.addItem(stt.value.replace("_", " ").title(), stt.value)
-        s_idx = self.stt_combo.findData(self._config.stt_backend.value)
-        if s_idx >= 0:
-            self.stt_combo.setCurrentIndex(s_idx)
-        form.addRow("Voice STT Backend:", self.stt_combo)
-
-        # API keys & Ollama URL
         self.gemini_key = self._secret_input(self._config.gemini_api_key)
         self.openai_key = self._secret_input(self._config.openai_api_key)
         self.anthropic_key = self._secret_input(self._config.anthropic_api_key)
         self.openrouter_key = self._secret_input(self._config.openrouter_api_key)
         self.ollama_url = QLineEdit(self._config.ollama_base_url)
 
-        form.addRow("Gemini API Key:", self.gemini_key)
-        form.addRow("OpenAI API Key:", self.openai_key)
-        form.addRow("Anthropic API Key:", self.anthropic_key)
-        form.addRow("OpenRouter API Key:", self.openrouter_key)
-        form.addRow("Ollama Base URL:", self.ollama_url)
+        ai_form.addRow("Gemini API Key:", self.gemini_key)
+        ai_form.addRow("OpenAI API Key:", self.openai_key)
+        ai_form.addRow("Anthropic API Key:", self.anthropic_key)
+        ai_form.addRow("OpenRouter API Key:", self.openrouter_key)
+        ai_form.addRow("Ollama Base URL:", self.ollama_url)
 
-        # Safety checkboxes
-        self.confirm_risky = QCheckBox("Pause & ask before risky actions (delete, send, pay)")
-        self.confirm_risky.setChecked(self._config.confirm_risky_actions)
-        form.addRow(self.confirm_risky)
+        self.show_keys_chk = QCheckBox("Show API keys in plain text")
+        self.show_keys_chk.toggled.connect(self._toggle_secret_visibility)
+        ai_form.addRow(self.show_keys_chk)
 
-        self.click_approval = QCheckBox("Strict Click Approval (preview crosshair & approve every click)")
-        self.click_approval.setChecked(self._config.click_approval_mode)
-        form.addRow(self.click_approval)
+        tabs.addTab(ai_tab, "AI && Models")
 
-        self.mouse_takeover = QCheckBox("Auto-pause if I move my mouse")
-        self.mouse_takeover.setChecked(self._config.pause_on_mouse_takeover)
-        form.addRow(self.mouse_takeover)
+        # --- Tab 2: Voice & Vision ---
+        voice_tab = QWidget()
+        voice_form = QFormLayout(voice_tab)
 
-        self.allow_shell = QCheckBox("Enable hybrid shell tool (faster automation, asks confirmation)")
+        self.stt_combo = QComboBox()
+        for stt in STTBackend:
+            self.stt_combo.addItem(stt.value.replace("_", " ").title(), stt.value)
+        s_idx = self.stt_combo.findData(self._config.stt_backend.value)
+        if s_idx >= 0:
+            self.stt_combo.setCurrentIndex(s_idx)
+        voice_form.addRow("Voice Input (STT):", self.stt_combo)
+
+        self.tts_combo = QComboBox()
+        self.tts_combo.addItem("Off (Silent HUD text only)", TTSBackend.OFF.value)
+        self.tts_combo.addItem("System Native Voice (Jarvis TTS)", TTSBackend.SYSTEM.value)
+        tts_idx = self.tts_combo.findData(self._config.tts_backend.value)
+        if tts_idx >= 0:
+            self.tts_combo.setCurrentIndex(tts_idx)
+        voice_form.addRow("Voice Output (TTS):", self.tts_combo)
+
+        self.voice_lang = QLineEdit(self._config.voice_language)
+        self.voice_lang.setPlaceholderText("id, en, ja, ...")
+        voice_form.addRow("Primary Language:", self.voice_lang)
+
+        self.monitor_spin = QSpinBox()
+        self.monitor_spin.setRange(1, 8)
+        self.monitor_spin.setValue(self._config.monitor_index)
+        voice_form.addRow("Monitor Index:", self.monitor_spin)
+
+        self.enable_ocr = QCheckBox("Enable local Screen OCR grounding (Tesseract / RapidOCR)")
+        self.enable_ocr.setChecked(self._config.enable_ocr_context)
+        voice_form.addRow(self.enable_ocr)
+
+        self.show_annotations = QCheckBox("Show transparent on-screen annotations & ripples")
+        self.show_annotations.setChecked(self._config.show_overlay_annotations)
+        voice_form.addRow(self.show_annotations)
+
+        tabs.addTab(voice_tab, "Voice && Vision")
+
+        # --- Tab 3: Device & Tools ---
+        dev_tab = QWidget()
+        dev_form = QFormLayout(dev_tab)
+
+        self.target_combo = QComboBox()
+        self.target_combo.addItem(
+            "Desktop (Windows / macOS / Linux)", TargetMode.DESKTOP.value
+        )
+        self.target_combo.addItem("Android Phone (via USB / Wi-Fi ADB)", TargetMode.ANDROID.value)
+        t_idx = self.target_combo.findData(self._config.target_mode.value)
+        if t_idx >= 0:
+            self.target_combo.setCurrentIndex(t_idx)
+        dev_form.addRow("Target Device:", self.target_combo)
+
+        self.android_serial = QLineEdit(self._config.android_serial)
+        self.android_serial.setPlaceholderText("Optional (e.g. emulator-5554 or 192.168.1.10:5555)")
+        dev_form.addRow("Android ADB Serial:", self.android_serial)
+
+        self.max_steps_spin = QSpinBox()
+        self.max_steps_spin.setRange(1, 200)
+        self.max_steps_spin.setValue(self._config.max_steps_per_task)
+        dev_form.addRow("Max Steps per Task:", self.max_steps_spin)
+
+        self.allow_shell = QCheckBox(
+            "Enable hybrid shell tool (sanitized env, asks confirmation)"
+        )
         self.allow_shell.setChecked(self._config.allow_shell_tool)
-        form.addRow(self.allow_shell)
+        dev_form.addRow(self.allow_shell)
 
-        # Custom instructions
+        tabs.addTab(dev_tab, "Device && Tools")
+
+        # --- Tab 4: Safety & Privacy ---
+        safe_tab = QWidget()
+        safe_form = QFormLayout(safe_tab)
+
+        self.confirm_risky = QCheckBox(
+            "Pause & ask before risky actions (delete, send, pay, mutating MCP)"
+        )
+        self.confirm_risky.setChecked(self._config.confirm_risky_actions)
+        safe_form.addRow(self.confirm_risky)
+
+        self.click_approval = QCheckBox(
+            "Strict Click Approval (preview amber crosshair & approve every click)"
+        )
+        self.click_approval.setChecked(self._config.click_approval_mode)
+        safe_form.addRow(self.click_approval)
+
+        self.mouse_takeover = QCheckBox("Auto-pause immediately if I move my mouse")
+        self.mouse_takeover.setChecked(self._config.pause_on_mouse_takeover)
+        safe_form.addRow(self.mouse_takeover)
+
+        self.enable_audit = QCheckBox(
+            "Record redacted security audit trail (~/.aether-pilot/audit.jsonl)"
+        )
+        self.enable_audit.setChecked(self._config.enable_audit_log)
+        safe_form.addRow(self.enable_audit)
+
         self.custom_instr = QPlainTextEdit()
-        self.custom_instr.setPlaceholderText("Optional preferences (e.g., always reply in Bahasa Indonesia)")
+        self.custom_instr.setPlaceholderText(
+            "Optional preferences (e.g., always reply in Bahasa Indonesia)"
+        )
         self.custom_instr.setPlainText(self._config.custom_instructions)
-        self.custom_instr.setMaximumHeight(72)
-        form.addRow("Custom Instructions:", self.custom_instr)
+        self.custom_instr.setMaximumHeight(80)
+        safe_form.addRow("Custom Instructions:", self.custom_instr)
 
-        root.addLayout(form)
+        tabs.addTab(safe_tab, "Safety && Privacy")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -122,6 +200,11 @@ class SettingsDialog(QDialog):
         inp.setEchoMode(QLineEdit.EchoMode.Password)
         return inp
 
+    def _toggle_secret_visibility(self, visible: bool) -> None:
+        mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        for field in (self.gemini_key, self.openai_key, self.anthropic_key, self.openrouter_key):
+            field.setEchoMode(mode)
+
     def _populate_models(self, provider: ProviderName, selected: str) -> None:
         self.model_combo.clear()
         for m in SUGGESTED_MODELS[provider]:
@@ -134,9 +217,18 @@ class SettingsDialog(QDialog):
 
     def result_config(self) -> AetherConfig:
         self._config.provider = ProviderName(self.provider_combo.currentData())
-        self._config.model = self.model_combo.currentText().strip() or DEFAULT_MODELS[self._config.provider]
+        self._config.model = (
+            self.model_combo.currentText().strip() or DEFAULT_MODELS[self._config.provider]
+        )
         self._config.target_mode = TargetMode(self.target_combo.currentData())
+        self._config.android_serial = self.android_serial.text().strip()
         self._config.stt_backend = STTBackend(self.stt_combo.currentData())
+        self._config.tts_backend = TTSBackend(self.tts_combo.currentData())
+        self._config.voice_language = self.voice_lang.text().strip() or "id"
+        self._config.monitor_index = self.monitor_spin.value()
+        self._config.max_steps_per_task = self.max_steps_spin.value()
+        self._config.enable_ocr_context = self.enable_ocr.isChecked()
+        self._config.show_overlay_annotations = self.show_annotations.isChecked()
         self._config.gemini_api_key = self.gemini_key.text().strip()
         self._config.openai_api_key = self.openai_key.text().strip()
         self._config.anthropic_api_key = self.anthropic_key.text().strip()
@@ -146,5 +238,6 @@ class SettingsDialog(QDialog):
         self._config.click_approval_mode = self.click_approval.isChecked()
         self._config.pause_on_mouse_takeover = self.mouse_takeover.isChecked()
         self._config.allow_shell_tool = self.allow_shell.isChecked()
+        self._config.enable_audit_log = self.enable_audit.isChecked()
         self._config.custom_instructions = self.custom_instr.toPlainText().strip()
         return self._config

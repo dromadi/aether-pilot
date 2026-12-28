@@ -1,4 +1,4 @@
-"""Desktop application controller bridging PySide6 UI, asyncio agent, voice, and global hotkeys."""
+"""Desktop application controller bridging PySide6 UI, System Tray, asyncio agent, voice, and global hotkeys."""
 
 from __future__ import annotations
 
@@ -7,12 +7,13 @@ import sys
 import threading
 from typing import Optional
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from aether_pilot.actions import AnnotateAction, PilotAction
 from aether_pilot.agent import AetherAgent, AgentEvent, AgentState, EventKind
-from aether_pilot.config import ActionSpeed, AetherConfig
+from aether_pilot.config import ActionSpeed, AetherConfig, TTSBackend
 from aether_pilot.executor import ActionExecutor
 from aether_pilot.safety import DoubleEscDetector
 from aether_pilot.screen import MonitorBounds
@@ -27,6 +28,7 @@ class _QtBridge(QObject):
 
     agent_event = Signal(object)
     click_visual = Signal(int, int, str)
+    drag_visual = Signal(int, int, int, int, str)
     annotate_visual = Signal(object, object)
     clear_visual = Signal()
     confirm_requested = Signal(str)
@@ -36,18 +38,38 @@ class _QtBridge(QObject):
     emergency_stop = Signal()
 
 
-class AetherDesktopApp:
-    """Main desktop application lifecycle manager."""
+def _create_orb_icon() -> QIcon:
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(15, 23, 42, 230))
+    painter.drawEllipse(4, 4, 56, 56)
+    painter.setBrush(QColor("#38BDF8"))
+    painter.drawEllipse(16, 16, 32, 32)
+    painter.end()
+    return QIcon(pix)
 
-    def __init__(self, config: Optional[AetherConfig] = None) -> None:
+
+class AetherDesktopApp:
+    """Main desktop application lifecycle manager with System Tray & clean shutdown."""
+
+    def __init__(self, config: Optional[AetherConfig] = None, live_mode: bool = False) -> None:
         self.config = config or AetherConfig.load()
+        self.live_mode = live_mode
         self.qt_app = QApplication.instance() or QApplication(sys.argv)
+        self.qt_app.setQuitOnLastWindowClosed(False)
+        self.icon = _create_orb_icon()
+        self.qt_app.setWindowIcon(self.icon)
         self.bridge = _QtBridge()
 
         self.overlay = ScreenOverlay()
         self.hud = FloatingHUD(self.config)
         self.voice = VoiceRecorder()
         self.double_esc = DoubleEscDetector(window_seconds=self.config.double_esc_window_seconds)
+        self.tray: Optional[QSystemTrayIcon] = None
+        self._hotkey_listeners: list = []
 
         # Dedicated asyncio loop thread for non-blocking AI calls
         self._loop = asyncio.new_event_loop()
@@ -60,6 +82,9 @@ class AetherDesktopApp:
         executor = ActionExecutor(
             config=self.config,
             on_click_visual=lambda x, y, lbl: self.bridge.click_visual.emit(x, y, lbl),
+            on_drag_visual=lambda sx, sy, ex, ey, lbl: self.bridge.drag_visual.emit(
+                sx, sy, ex, ey, lbl
+            ),
             on_annotate=lambda act, mon: self.bridge.annotate_visual.emit(act, mon),
             on_clear_annotations=lambda: self.bridge.clear_visual.emit(),
         )
@@ -71,12 +96,15 @@ class AetherDesktopApp:
         )
 
         self._connect_signals()
+        self._setup_system_tray()
         self._start_global_hotkeys()
+        self.qt_app.aboutToQuit.connect(self.shutdown)
 
     def _connect_signals(self) -> None:
         # Bridge -> UI
         self.bridge.agent_event.connect(self._on_agent_event)
         self.bridge.click_visual.connect(self.overlay.add_click_ripple)
+        self.bridge.drag_visual.connect(self.overlay.add_drag_trail)
         self.bridge.annotate_visual.connect(self._on_annotate)
         self.bridge.clear_visual.connect(self.overlay.clear_annotations)
         self.bridge.confirm_requested.connect(self.hud.show_confirmation)
@@ -88,12 +116,51 @@ class AetherDesktopApp:
         # HUD -> App
         self.hud.command_submitted.connect(self._on_command_submitted)
         self.hud.mic_toggled.connect(self._on_mic_toggled)
+        self.hud.tts_toggled.connect(self._on_tts_toggled)
+        self.hud.new_session_clicked.connect(self._on_new_session)
         self.hud.stop_clicked.connect(self._on_emergency_stop)
         self.hud.pause_toggled.connect(self._on_pause_toggled)
         self.hud.clear_overlay_clicked.connect(self.overlay.clear_annotations)
         self.hud.settings_clicked.connect(self._open_settings)
         self.hud.speed_changed.connect(self._on_speed_changed)
         self.hud.confirm_responded.connect(self._on_confirm_responded)
+
+    def _setup_system_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(self.icon, self.qt_app)
+        tray.setToolTip("Aether Pilot")
+
+        menu = QMenu()
+        toggle_act = QAction("Show / Hide HUD", menu)
+        toggle_act.triggered.connect(self._toggle_hud_visibility)
+        menu.addAction(toggle_act)
+
+        clear_act = QAction("Clear Screen Marks", menu)
+        clear_act.triggered.connect(self.overlay.clear_annotations)
+        menu.addAction(clear_act)
+
+        settings_act = QAction("Settings...", menu)
+        settings_act.triggered.connect(self._open_settings)
+        menu.addAction(settings_act)
+
+        stop_act = QAction("Emergency Stop (2×Esc)", menu)
+        stop_act.triggered.connect(self._on_emergency_stop)
+        menu.addAction(stop_act)
+
+        menu.addSeparator()
+        quit_act = QAction("Quit Aether Pilot", menu)
+        quit_act.triggered.connect(self.qt_app.quit)
+        menu.addAction(quit_act)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(
+            lambda reason: self._toggle_hud_visibility()
+            if reason == QSystemTrayIcon.ActivationReason.Trigger
+            else None
+        )
+        tray.show()
+        self.tray = tray
 
     def _start_global_hotkeys(self) -> None:
         try:
@@ -105,9 +172,13 @@ class AetherDesktopApp:
             if key == keyboard.Key.esc and self.double_esc.register_esc():
                 self.bridge.emergency_stop.emit()
 
-        listener = keyboard.Listener(on_press=on_press)
-        listener.daemon = True
-        listener.start()
+        try:
+            listener = keyboard.Listener(on_press=on_press)
+            listener.daemon = True
+            listener.start()
+            self._hotkey_listeners.append(listener)
+        except Exception:
+            pass
 
         try:
             hotkeys = keyboard.GlobalHotKeys(
@@ -115,6 +186,7 @@ class AetherDesktopApp:
             )
             hotkeys.daemon = True
             hotkeys.start()
+            self._hotkey_listeners.append(hotkeys)
         except Exception:
             pass
 
@@ -123,13 +195,20 @@ class AetherDesktopApp:
             self.overlay.add_annotation(action, monitor)
 
     def _on_agent_event(self, event: AgentEvent) -> None:
-        prefix = f"[Step {event.step}] " if event.step > 0 else ""
+        latency = event.metadata.get("latency_ms")
+        lat_str = f" · {latency}ms" if latency else ""
+        prefix = f"[Step {event.step}{lat_str}] " if event.step > 0 else ""
+
         if event.kind == EventKind.CONFIRM_REQUEST and "preview_x" in event.metadata:
             self.overlay.set_pending_target(
                 int(event.metadata["preview_x"]),
                 int(event.metadata["preview_y"]),
                 str(event.metadata.get("preview_label", "")),
             )
+
+        log_line = f"{prefix}[{event.kind.value}] {event.message}"
+        self.hud.append_log(log_line)
+
         if event.kind == EventKind.ERROR:
             self.hud.set_status(f"Error: {event.message}", event.state)
         else:
@@ -162,6 +241,7 @@ class AetherDesktopApp:
             self._open_settings()
             return
 
+        self.hud.append_log(f"\n>>> Goal: {text}")
         self._active_future = asyncio.run_coroutine_threadsafe(
             self._run_agent_safe(text),
             self._loop,
@@ -169,7 +249,10 @@ class AetherDesktopApp:
 
     async def _run_agent_safe(self, goal: str) -> None:
         try:
-            await self.agent.run(goal)
+            if self.live_mode:
+                await self.agent.run_live(goal)
+            else:
+                await self.agent.run(goal)
         except Exception as exc:
             self.bridge.agent_event.emit(
                 AgentEvent(kind=EventKind.ERROR, message=str(exc), state=AgentState.IDLE)
@@ -178,6 +261,7 @@ class AetherDesktopApp:
     def _on_mic_toggled(self) -> None:
         if not self.voice.is_recording:
             try:
+                self.agent.speaker.stop()  # Stop Jarvis TTS before listening to user
                 self.voice.start()
                 self.hud.set_mic_active(True)
                 self.hud.set_status("Listening... click Mic again to send voice command.")
@@ -199,6 +283,20 @@ class AetherDesktopApp:
         except Exception as exc:
             self.bridge.voice_failed.emit(str(exc))
 
+    def _on_tts_toggled(self) -> None:
+        self.config.tts_backend = (
+            TTSBackend.SYSTEM if self.config.tts_backend == TTSBackend.OFF else TTSBackend.OFF
+        )
+        self.config.save()
+        self.agent.speaker.reload_config(self.config)
+        self.hud.sync_from_config(self.config)
+
+    def _on_new_session(self) -> None:
+        self.agent.clear_memory()
+        self.overlay.clear_annotations()
+        self.hud.clear_log()
+        self.hud.set_status("Session memory cleared — ready for a new goal.")
+
     def _on_pause_toggled(self) -> None:
         if self.agent.state == AgentState.PAUSED:
             self.agent.resume()
@@ -218,9 +316,12 @@ class AetherDesktopApp:
         if dlg.exec():
             self.config = dlg.result_config()
             self.config.save()
+            self.double_esc.window_seconds = self.config.double_esc_window_seconds
             self.agent.reload_config(self.config)
-            self.hud.update_provider_badge(self.config)
-            self.hud.set_status(f"Saved settings ({self.config.provider.value} · {self.config.model}).")
+            self.hud.sync_from_config(self.config)
+            self.hud.set_status(
+                f"Saved settings ({self.config.provider.value} · {self.config.model})."
+            )
 
     def _toggle_hud_visibility(self) -> None:
         if self.hud.isVisible():
@@ -230,6 +331,27 @@ class AetherDesktopApp:
             self.hud.raise_()
             self.hud.activateWindow()
             self.hud.input_box.setFocus()
+
+    def shutdown(self) -> None:
+        """Cleanly stop recording, hotkey listeners, MCP servers, HTTP clients, and event loop."""
+        if self.voice.is_recording:
+            self.voice.stop()
+        for listener in self._hotkey_listeners:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+        self._hotkey_listeners.clear()
+
+        self._on_confirm_responded(False)
+        self.agent.stop("Shutting down.")
+        if self._loop.is_running():
+            fut = asyncio.run_coroutine_threadsafe(self.agent.close(), self._loop)
+            try:
+                fut.result(timeout=4.0)
+            except Exception:
+                pass
+            self._loop.call_soon_threadsafe(self._loop.stop)
 
     def run(self) -> int:
         self.overlay.show()

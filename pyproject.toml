@@ -4,17 +4,34 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aether-pilot"
-version = "0.2.0"
-description = "Open-source real-time voice & vision desktop + Android computer-use agent with multi-provider AI, Ollama offline mode, MCP tools, and transparent on-screen overlay."
+version = "1.0.0"
+description = "Open-source real-time voice & vision desktop + Android computer-use agent with multi-provider AI, Ollama offline mode, OCR grounding, Jarvis TTS, MCP tools, and transparent on-screen overlay."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [
     { name = "dromadi" }
 ]
-keywords = ["ai", "agent", "computer-use", "desktop", "android", "voice", "vision", "overlay", "mcp", "ollama", "gemini", "openai", "anthropic", "openrouter"]
+keywords = [
+    "ai",
+    "agent",
+    "computer-use",
+    "desktop",
+    "android",
+    "voice",
+    "vision",
+    "ocr",
+    "tts",
+    "overlay",
+    "mcp",
+    "ollama",
+    "gemini",
+    "openai",
+    "anthropic",
+    "openrouter",
+]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: MIT License",
@@ -35,12 +52,19 @@ dependencies = [
     "PySide6>=6.7.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/dromadi/aether-pilot"
+Repository = "https://github.com/dromadi/aether-pilot"
+Issues = "https://github.com/dromadi/aether-pilot/issues"
+Security = "https://github.com/dromadi/aether-pilot/blob/main/SECURITY.md"
+
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0.0"]
 openai = ["openai>=1.50.0"]
 anthropic = ["anthropic>=0.40.0"]
 voice = ["sounddevice>=0.4.7", "numpy>=1.26.0"]
 local-voice = ["sounddevice>=0.4.7", "numpy>=1.26.0", "faster-whisper>=1.0.3"]
+ocr = ["rapidocr-onnxruntime>=1.3.0"]
 live = ["websockets>=13.0"]
 all = [
     "google-genai>=1.0.0",
@@ -49,6 +73,7 @@ all = [
     "sounddevice>=0.4.7",
     "numpy>=1.26.0",
     "faster-whisper>=1.0.3",
+    "rapidocr-onnxruntime>=1.3.0",
     "websockets>=13.0",
 ]
 dev = [
@@ -70,5 +95,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
-line-length = 100
+line-length = 105
 target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "UP007", "UP045"]

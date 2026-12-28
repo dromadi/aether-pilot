@@ -17,9 +17,11 @@ class ActionType(str, Enum):
     CLICK = "click"
     DOUBLE_CLICK = "double_click"
     RIGHT_CLICK = "right_click"
+    LONG_PRESS = "long_press"
     MOVE = "move"
     DRAG = "drag"
     TYPE = "type"
+    CLIPBOARD = "clipboard"
     PRESS_KEY = "press_key"
     HOTKEY = "hotkey"
     SCROLL = "scroll"
@@ -32,8 +34,8 @@ class ActionType(str, Enum):
     DONE = "done"
 
 
-def _clamp_norm(value: int) -> int:
-    return max(0, min(1000, int(value)))
+def _clamp_norm(value: int | float) -> int:
+    return max(0, min(1000, round(float(value))))
 
 
 class ClickAction(BaseModel):
@@ -42,9 +44,9 @@ class ClickAction(BaseModel):
     y: int = Field(..., description="Normalized Y coordinate (0..1000)")
     label: str = Field(default="", description="Short description of the UI target")
 
-    @field_validator("x", "y")
+    @field_validator("x", "y", mode="before")
     @classmethod
-    def clamp(cls, v: int) -> int:
+    def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
 
 
@@ -54,9 +56,9 @@ class DoubleClickAction(BaseModel):
     y: int
     label: str = ""
 
-    @field_validator("x", "y")
+    @field_validator("x", "y", mode="before")
     @classmethod
-    def clamp(cls, v: int) -> int:
+    def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
 
 
@@ -66,9 +68,24 @@ class RightClickAction(BaseModel):
     y: int
     label: str = ""
 
-    @field_validator("x", "y")
+    @field_validator("x", "y", mode="before")
     @classmethod
-    def clamp(cls, v: int) -> int:
+    def clamp(cls, v: int | float) -> int:
+        return _clamp_norm(v)
+
+
+class LongPressAction(BaseModel):
+    """Press and hold at (x, y) — useful for Android context menus & desktop hold targets."""
+
+    type: Literal[ActionType.LONG_PRESS] = ActionType.LONG_PRESS
+    x: int
+    y: int
+    duration: float = Field(default=0.8, ge=0.2, le=5.0)
+    label: str = ""
+
+    @field_validator("x", "y", mode="before")
+    @classmethod
+    def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
 
 
@@ -77,9 +94,9 @@ class MoveAction(BaseModel):
     x: int
     y: int
 
-    @field_validator("x", "y")
+    @field_validator("x", "y", mode="before")
     @classmethod
-    def clamp(cls, v: int) -> int:
+    def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
 
 
@@ -91,9 +108,9 @@ class DragAction(BaseModel):
     end_y: int
     label: str = ""
 
-    @field_validator("start_x", "start_y", "end_x", "end_y")
+    @field_validator("start_x", "start_y", "end_x", "end_y", mode="before")
     @classmethod
-    def clamp(cls, v: int) -> int:
+    def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
 
 
@@ -101,11 +118,20 @@ class TypeAction(BaseModel):
     type: Literal[ActionType.TYPE] = ActionType.TYPE
     text: str = Field(..., description="Text to type at the current cursor focus")
     press_enter: bool = Field(default=False, description="Press Enter after typing")
+    clear_before: bool = Field(default=False, description="Select-all & delete before typing")
+
+
+class ClipboardAction(BaseModel):
+    """Copy text to the OS clipboard or paste immediately (handles Unicode/multi-line)."""
+
+    type: Literal[ActionType.CLIPBOARD] = ActionType.CLIPBOARD
+    operation: Literal["copy", "paste"] = "paste"
+    text: str = Field(default="", description="Text to place on clipboard before pasting")
 
 
 class PressKeyAction(BaseModel):
     type: Literal[ActionType.PRESS_KEY] = ActionType.PRESS_KEY
-    key: str = Field(..., description="Single key name (e.g., enter, tab, escape, backspace, up)")
+    key: str = Field(..., min_length=1, description="Single key name (e.g., enter, tab, escape)")
 
 
 class HotkeyAction(BaseModel):
@@ -120,9 +146,9 @@ class ScrollAction(BaseModel):
     x: Optional[int] = None
     y: Optional[int] = None
 
-    @field_validator("x", "y")
+    @field_validator("x", "y", mode="before")
     @classmethod
-    def clamp_opt(cls, v: Optional[int]) -> Optional[int]:
+    def clamp_opt(cls, v: Optional[int | float]) -> Optional[int]:
         return None if v is None else _clamp_norm(v)
 
 
@@ -144,9 +170,9 @@ class AnnotateAction(BaseModel):
     text: str = ""
     color: str = "#38BDF8"  # Cyan accent by default
 
-    @field_validator("x", "y", "width", "height")
+    @field_validator("x", "y", "width", "height", mode="before")
     @classmethod
-    def clamp(cls, v: int) -> int:
+    def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
 
 
@@ -185,9 +211,11 @@ PilotAction = Union[
     ClickAction,
     DoubleClickAction,
     RightClickAction,
+    LongPressAction,
     MoveAction,
     DragAction,
     TypeAction,
+    ClipboardAction,
     PressKeyAction,
     HotkeyAction,
     ScrollAction,
@@ -219,9 +247,11 @@ def parse_action(raw: dict[str, Any]) -> PilotAction:
         ActionType.CLICK.value: ClickAction,
         ActionType.DOUBLE_CLICK.value: DoubleClickAction,
         ActionType.RIGHT_CLICK.value: RightClickAction,
+        ActionType.LONG_PRESS.value: LongPressAction,
         ActionType.MOVE.value: MoveAction,
         ActionType.DRAG.value: DragAction,
         ActionType.TYPE.value: TypeAction,
+        ActionType.CLIPBOARD.value: ClipboardAction,
         ActionType.PRESS_KEY.value: PressKeyAction,
         ActionType.HOTKEY.value: HotkeyAction,
         ActionType.SCROLL.value: ScrollAction,

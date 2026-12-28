@@ -2,12 +2,14 @@
 
 Draws Skydive-style visual feedback directly on top of any desktop app:
 - Expanding glowing cyan ripple on clicks
-- Highlight boxes with label pills
-- Pointer arrows & floating notes
+- Animated drag trajectory trails
+- Amber target crosshair preview for Click Approval Mode
+- Screen-edge clamped highlight boxes, pointer arrows & floating notes
 """
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
@@ -26,6 +28,17 @@ class _ClickRipple:
     label: str
     created_at: float
     duration: float = 0.85
+
+
+@dataclass
+class _DragTrail:
+    sx: int
+    sy: int
+    ex: int
+    ey: int
+    label: str
+    created_at: float
+    duration: float = 1.1
 
 
 @dataclass
@@ -55,19 +68,30 @@ class ScreenOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         self._ripples: list[_ClickRipple] = []
+        self._drag_trails: list[_DragTrail] = []
         self._annotations: list[_ScreenAnnotation] = []
         self._pending_target: tuple[int, int, str] | None = None
 
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            self.setGeometry(screen.geometry())
+        self.sync_screen_geometry()
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(16)  # ~60 FPS smooth ripple animation
 
+    def sync_screen_geometry(self) -> None:
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            virtual_geo = screen.virtualGeometry()
+            self.setGeometry(virtual_geo if not virtual_geo.isEmpty() else screen.geometry())
+
     def add_click_ripple(self, x: int, y: int, label: str = "") -> None:
         self._ripples.append(_ClickRipple(x=x, y=y, label=label, created_at=time.monotonic()))
+        self.update()
+
+    def add_drag_trail(self, sx: int, sy: int, ex: int, ey: int, label: str = "") -> None:
+        self._drag_trails.append(
+            _DragTrail(sx=sx, sy=sy, ex=ex, ey=ey, label=label, created_at=time.monotonic())
+        )
         self.update()
 
     def set_pending_target(self, x: int, y: int, label: str = "") -> None:
@@ -81,8 +105,8 @@ class ScreenOverlay(QWidget):
 
     def add_annotation(self, action: AnnotateAction, monitor: MonitorBounds) -> None:
         px, py = monitor.norm_to_pixel(action.x, action.y)
-        pw = max(24, round((action.width / 1000.0) * monitor.width))
-        ph = max(24, round((action.height / 1000.0) * monitor.height))
+        pw = max(24, round((action.width / 1000.0) * monitor.target_width))
+        ph = max(24, round((action.height / 1000.0) * monitor.target_height))
         self._annotations.append(
             _ScreenAnnotation(
                 kind=action.kind,
@@ -101,14 +125,20 @@ class ScreenOverlay(QWidget):
         self.update()
 
     def _tick(self) -> None:
-        if not self._ripples:
+        if not self._ripples and not self._drag_trails:
             return
         now = time.monotonic()
         self._ripples = [r for r in self._ripples if (now - r.created_at) < r.duration]
+        self._drag_trails = [t for t in self._drag_trails if (now - t.created_at) < t.duration]
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        if not self._ripples and not self._annotations and self._pending_target is None:
+        if (
+            not self._ripples
+            and not self._drag_trails
+            and not self._annotations
+            and self._pending_target is None
+        ):
             return
 
         painter = QPainter(self)
@@ -128,7 +158,35 @@ class ScreenOverlay(QWidget):
             painter.drawLine(QPointF(lx, ly - 30), QPointF(lx, ly + 30))
             self._draw_label_pill(painter, lx + 26, ly - 28, f"Approve: {tlabel}", "#F59E0B", 245)
 
-        # 1. Draw click ripples
+        # 1. Draw drag trails with directional arrow head
+        for trail in self._drag_trails:
+            progress = min(1.0, (now - trail.created_at) / trail.duration)
+            alpha = int(220 * (1.0 - progress))
+            sx, sy = trail.sx - self.x(), trail.sy - self.y()
+            ex, ey = trail.ex - self.x(), trail.ey - self.y()
+
+            line_col = QColor("#38BDF8")
+            line_col.setAlpha(alpha)
+            painter.setPen(QPen(line_col, 3, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(sx, sy), QPointF(ex, ey))
+
+            angle = math.atan2(ey - sy, ex - sx)
+            head_len = 12.0
+            p1 = QPointF(
+                ex - head_len * math.cos(angle - math.pi / 6),
+                ey - head_len * math.sin(angle - math.pi / 6),
+            )
+            p2 = QPointF(
+                ex - head_len * math.cos(angle + math.pi / 6),
+                ey - head_len * math.sin(angle + math.pi / 6),
+            )
+            painter.setPen(QPen(line_col, 3))
+            painter.drawLine(QPointF(ex, ey), p1)
+            painter.drawLine(QPointF(ex, ey), p2)
+            if trail.label:
+                self._draw_label_pill(painter, ex + 12, ey - 24, trail.label, "#38BDF8", alpha)
+
+        # 2. Draw click ripples
         for ripple in self._ripples:
             progress = min(1.0, (now - ripple.created_at) / ripple.duration)
             alpha = int(230 * (1.0 - progress))
@@ -151,9 +209,11 @@ class ScreenOverlay(QWidget):
             if ripple.label:
                 self._draw_label_pill(painter, lx + 14, ly - 24, ripple.label, "#38BDF8", alpha)
 
-        # 2. Draw persistent annotations
+        # 3. Draw persistent annotations
         for ann in self._annotations:
             color = QColor(ann.color)
+            if not color.isValid():
+                color = QColor("#38BDF8")
             if ann.kind == "box":
                 rect = QRectF(ann.x - ann.width / 2, ann.y - ann.height / 2, ann.width, ann.height)
                 fill = QColor(color)
@@ -162,16 +222,22 @@ class ScreenOverlay(QWidget):
                 painter.setBrush(fill)
                 painter.drawRoundedRect(rect, 10, 10)
                 if ann.text:
-                    self._draw_label_pill(painter, rect.left(), rect.top() - 32, ann.text, ann.color, 240)
+                    self._draw_label_pill(
+                        painter, rect.left(), rect.top() - 34, ann.text, color.name(), 240
+                    )
             elif ann.kind == "pointer":
                 painter.setPen(QPen(color, 3))
                 painter.setBrush(color)
                 painter.drawEllipse(QPointF(ann.x, ann.y), 8, 8)
                 painter.drawLine(QPointF(ann.x + 8, ann.y - 8), QPointF(ann.x + 36, ann.y - 36))
                 if ann.text:
-                    self._draw_label_pill(painter, ann.x + 40, ann.y - 52, ann.text, ann.color, 240)
+                    self._draw_label_pill(
+                        painter, ann.x + 40, ann.y - 52, ann.text, color.name(), 240
+                    )
             else:  # note
-                self._draw_label_pill(painter, ann.x, ann.y, ann.text or "Note", ann.color, 245)
+                self._draw_label_pill(
+                    painter, ann.x, ann.y, ann.text or "Note", color.name(), 245
+                )
 
         painter.end()
 
@@ -190,7 +256,13 @@ class ScreenOverlay(QWidget):
         tw = fm.horizontalAdvance(text)
         th = fm.height()
 
-        rect = QRectF(x, y, tw + 20, th + 12)
+        pill_w = tw + 20
+        pill_h = th + 12
+        # Clamp inside overlay viewport so labels never clip off screen edges
+        clamped_x = max(8.0, min(float(self.width()) - pill_w - 8.0, x))
+        clamped_y = max(8.0, min(float(self.height()) - pill_h - 8.0, y))
+
+        rect = QRectF(clamped_x, clamped_y, pill_w, pill_h)
         bg = QColor(15, 23, 42, min(alpha, 225))
         border = QColor(accent_hex)
         border.setAlpha(alpha)
