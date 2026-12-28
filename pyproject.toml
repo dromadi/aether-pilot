@@ -56,6 +56,8 @@ dependencies = [
     "pynput>=1.7.7",
     "PySide6>=6.7.0",
     "sounddevice>=0.4.7",
+    # Echo cancellation, so Live can be interrupted without headphones; other machines do without
+    "livekit>=1.0; platform_machine in 'AMD64 x86_64 ARM64 arm64 aarch64'",
 ]
 
 [project.urls]

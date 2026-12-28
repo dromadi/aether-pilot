@@ -393,13 +393,29 @@ class BrowserCDPBridge:
             if not launch_if_needed:
                 raise BrowserBridgeError(f"No CDP browser running on port {self.port}.")
             await self.launch_browser(start_url=safe_url)
+            await self.wait_until_loaded()
             return f"Launched browser and navigated to {safe_url}"
 
         res = await self._cdp_call(ws_url, "Page.navigate", {"url": safe_url})
         if isinstance(res, dict) and res.get("errorText"):
             raise BrowserBridgeError(f"Could not open {safe_url}: {res['errorText']}")
-        await asyncio.sleep(0.8)
+        await self.wait_until_loaded()
         return f"Navigated browser to {safe_url}"
+
+    async def wait_until_loaded(self, timeout: float = 5.0) -> None:
+        """Wait for the page to load, but not for slow images once it can be used."""
+        started = time.monotonic()
+        while (elapsed := time.monotonic() - started) < timeout:
+            ws_url = await self.probe_active_page_ws(timeout=0.5)
+            if not ws_url:
+                return
+            try:
+                state = await self._eval_js("document.readyState", ws_url=ws_url)
+            except BrowserBridgeError:
+                state = "loading"  # between two pages
+            if state == "complete" or (state == "interactive" and elapsed >= 0.8):
+                return
+            await asyncio.sleep(0.05)
 
     async def describe_selector(self, selector: str) -> str:
         """Return the real label of the node a CSS selector matches ("" when unavailable)."""

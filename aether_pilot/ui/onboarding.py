@@ -187,14 +187,14 @@ class OnboardingWizard(QDialog):
         root.addWidget(ai_box)
 
         # Section 2: System & Permissions Check
-        sys_box = QGroupBox("2. System & Permissions Check")
+        sys_box = QGroupBox("2. System && Permissions Check")
         sys_layout = QVBoxLayout(sys_box)
         self.checks_label = QLabel(self._build_checks_summary())
         self.checks_label.setWordWrap(True)
         sys_layout.addWidget(self.checks_label)
 
         if sys.platform == "darwin":
-            mac_btn = QPushButton("Open macOS Privacy & Accessibility Settings")
+            mac_btn = QPushButton("Open macOS Privacy && Accessibility Settings")
             mac_btn.clicked.connect(
                 lambda: QDesktopServices.openUrl(
                     QUrl(

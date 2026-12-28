@@ -18,6 +18,7 @@ import threading
 import time
 import wave
 from array import array
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
@@ -175,11 +176,108 @@ def _close_stream(stream) -> None:
             pass
 
 
+class EchoCanceller:
+    """Removes the computer's own voice from the microphone (WebRTC, as in video calls)."""
+
+    def __init__(self) -> None:
+        # Raises ImportError or OSError where the library is not available
+        from livekit.rtc import AudioFrame
+        from livekit.rtc.apm import AudioProcessingModule
+
+        self._frame = AudioFrame
+        self._apm = AudioProcessingModule(
+            echo_cancellation=True, noise_suppression=True, high_pass_filter=True
+        )
+        self._played = bytearray()
+        self.delay_ms = 60
+
+    def played(self, pcm: bytes, rate: int) -> None:
+        """Tell what the speaker is about to play."""
+        size = rate // 100  # the library works on 10 ms at a time
+        self._played += pcm
+        while len(self._played) >= size * 2:
+            block = self._played[: size * 2]
+            del self._played[: size * 2]
+            self._apm.process_reverse_stream(self._frame(block, rate, 1, size))
+
+    def clean(self, pcm: bytes, rate: int) -> bytes:
+        """Return a microphone block (a multiple of 10 ms) without the echo."""
+        size = rate // 100
+        cleaned = bytearray()
+        for start in range(0, len(pcm), size * 2):
+            frame = self._frame(bytearray(pcm[start : start + size * 2]), rate, 1, size)
+            self._apm.set_stream_delay_ms(self.delay_ms)
+            self._apm.process_stream(frame)
+            cleaned += bytes(frame.data)
+        return bytes(cleaned)
+
+
+def is_echo_cancellation_available() -> tuple[bool, str]:
+    """Return (usable, short explanation), after trying it on a little silence."""
+    try:
+        echo = EchoCanceller()
+        echo.played(bytes(960), 24000)
+        echo.clean(bytes(640), 16000)
+        return True, "Live can be interrupted while it speaks, without headphones"
+    except Exception as exc:
+        return False, f"Live mutes the microphone while it speaks ({exc})"
+
+
+class BargeInGate:
+    """Lets the user talk over the agent, but not the little echo that cancelling leaves.
+
+    What is left of the echo is weak compared with the echo itself, or a single short burst,
+    or comes while the canceller still adapts. The limits were chosen on 500 simulated rooms
+    and voices and checked on 400 others. The beginning of the user's sentence is kept and
+    passed on once the gate opens.
+    """
+
+    OPEN_AFTER = 2  # loud blocks of 50 ms in a row
+    CLOSE_AFTER = 12  # quiet blocks in a row
+    ADAPTING = 40  # blocks with sound from the speaker, once per session
+    LOUD = 250.0
+    ECHO_SHARE = 0.2  # compared with the usual level of the echo
+    BLOCK_SHARE = 0.05  # compared with this very block before cancelling
+
+    def __init__(self) -> None:
+        self._held: deque[bytes] = deque(maxlen=6)
+        self._echo_level = 0.0
+        self._adapted = 0
+        self.end_reply()
+
+    def end_reply(self) -> None:
+        """The agent stopped talking. What was learned about the echo stays valid."""
+        self._held.clear()
+        self._loud = self._quiet = 0
+        self.is_open = False
+
+    def feed(self, cleaned: bytes, original: bytes, speaker_on: bool) -> bytes:
+        """Return what may be sent: silence while closed."""
+        level, echo = pcm16_rms(cleaned), pcm16_rms(original)
+        loud = level > max(self.LOUD, self.ECHO_SHARE * self._echo_level, self.BLOCK_SHARE * echo)
+        if speaker_on:
+            self._adapted += 1
+            rate = 0.2 if echo > self._echo_level else 0.02
+            self._echo_level += rate * (echo - self._echo_level)
+        self._loud, self._quiet = (self._loud + 1, 0) if loud else (0, self._quiet + 1)
+        if self.is_open:
+            self.is_open = self._quiet < self.CLOSE_AFTER
+            return cleaned
+        self._held.append(cleaned)
+        if self._loud < self.OPEN_AFTER or self._adapted < self.ADAPTING:
+            return bytes(len(cleaned))
+        self.is_open = True
+        sentence = b"".join(self._held)
+        self._held.clear()
+        return sentence
+
+
 class LiveAudio:
     """Continuous microphone input (16 kHz) plus speaker output (24 kHz) for live sessions.
 
-    There is no echo cancellation, so unless `headphones` is set the microphone is replaced by
-    silence while the agent's voice is playing; otherwise the agent would interrupt itself.
+    The agent must not hear itself and think that the user interrupted. With `headphones` it
+    cannot. Otherwise its voice is removed from the microphone signal, or, where that is not
+    possible, the microphone is replaced by silence while it speaks.
     """
 
     INPUT_RATE = 16000
@@ -189,12 +287,25 @@ class LiveAudio:
     def __init__(self, on_chunk: Callable[[bytes], None], headphones: bool = False) -> None:
         self._on_chunk = on_chunk
         self._headphones = headphones
+        self._echo: Optional[EchoCanceller] = None
+        if not headphones:
+            try:
+                self._echo = EchoCanceller()
+            except Exception:
+                pass  # `can_interrupt` tells
+        self._gate = BargeInGate()
         self._buffer = bytearray()
         self._lock = threading.Lock()
         self._last_played = 0.0
+        self._speaker_on = False
         self._input = None
         self._output = None
         self.muted = False
+
+    @property
+    def can_interrupt(self) -> bool:
+        """Whether the user is heard while the agent speaks."""
+        return self._headphones or self._echo is not None
 
     @property
     def is_playing(self) -> bool:
@@ -203,9 +314,19 @@ class LiveAudio:
         return pending or time.monotonic() - self._last_played < self._ECHO_TAIL_SECONDS
 
     def _on_input(self, indata, frames, time_info, status) -> None:  # noqa: ARG002
-        chunk = bytes(indata)
-        if self.muted or (not self._headphones and self.is_playing):
+        chunk = original = bytes(indata)
+        playing = not self._headphones and self.is_playing
+        if self._echo is not None:
+            try:
+                chunk = self._echo.clean(chunk, self.INPUT_RATE)
+            except Exception:
+                self._echo = None  # go on like without the library
+        if self.muted or (playing and self._echo is None):
             chunk = bytes(len(chunk))  # silence keeps the stream continuous
+        elif playing:
+            chunk = self._gate.feed(chunk, original, self._speaker_on)
+        else:
+            self._gate.end_reply()
         self._on_chunk(chunk)
 
     def _on_output(self, outdata, frames, time_info, status) -> None:  # noqa: ARG002
@@ -215,7 +336,14 @@ class LiveAudio:
             del self._buffer[:size]
         if chunk:
             self._last_played = time.monotonic()
-        outdata[:] = chunk + bytes(size - len(chunk))
+        chunk += bytes(size - len(chunk))
+        outdata[:] = chunk
+        self._speaker_on = pcm16_rms(chunk) > 300
+        if self._echo is not None:
+            try:
+                self._echo.played(chunk, self.OUTPUT_RATE)
+            except Exception:
+                self._echo = None
 
     def start(self) -> None:
         sd = _load_sounddevice()
@@ -235,6 +363,11 @@ class LiveAudio:
         except Exception as exc:
             self.close()
             raise VoiceError(f"Could not open microphone or speaker: {exc}") from exc
+        if self._echo is not None:
+            # Sound reaches the microphone only after both devices' own delays
+            delays = (getattr(s, "latency", 0.0) for s in (self._output, self._input))
+            total = sum(d for d in delays if isinstance(d, (int, float)))
+            self._echo.delay_ms = max(20, min(400, round(total * 1000)))
 
     def play(self, pcm: bytes) -> None:
         with self._lock:

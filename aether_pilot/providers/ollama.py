@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-from aether_pilot.actions import AgentPlan
+from typing import Any
+
 from aether_pilot.platform_utils import is_loopback_url
-from aether_pilot.providers.base import (
-    BaseProvider,
-    ProviderError,
-    StepHistoryItem,
-    build_system_prompt,
-    build_user_prompt,
-    extract_plan_from_text,
-)
+from aether_pilot.providers.base import HttpPlanProvider, PlanRequest, ProviderError
 from aether_pilot.screen import ScreenFrame
 
 
-class OllamaProvider(BaseProvider):
+class OllamaProvider(HttpPlanProvider):
     """Runs 100% locally via Ollama's /api/chat multimodal endpoint (no API key required)."""
 
     name = "ollama"
@@ -31,62 +25,30 @@ class OllamaProvider(BaseProvider):
         self.base_url = base_url.rstrip("/")
         self.trust_env = not is_loopback_url(self.base_url)
 
-    async def plan_step(
-        self,
-        goal: str,
-        frame: ScreenFrame,
-        history: list[StepHistoryItem],
-        steering_notes: list[str] | None = None,
-        custom_instructions: str = "",
-        allow_shell: bool = False,
-        mcp_tools_doc: str = "",
-        ocr_context: str = "",
-        screen_unchanged: bool = False,
-    ) -> AgentPlan:
-        system_prompt = build_system_prompt(
-            custom_instructions=custom_instructions,
-            allow_shell=allow_shell,
-            mcp_tools_doc=mcp_tools_doc,
-        )
-        user_prompt = build_user_prompt(
-            goal=goal,
-            history=history,
-            steering_notes=steering_notes or [],
-            monitor_width=frame.monitor.width,
-            monitor_height=frame.monitor.height,
-            ocr_context=ocr_context,
-            screen_unchanged=screen_unchanged,
+    def _build_request(self, system_prompt: str, user_prompt: str, frame: ScreenFrame) -> PlanRequest:
+        return PlanRequest(
+            url=f"{self.base_url}/api/chat",
+            payload={
+                "model": self.model,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0.15},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt, "images": [frame.base64_jpeg]},
+                ],
+            },
+            stream_payload={"stream": True},
         )
 
-        payload = {
-            "model": self.model,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0.15},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": user_prompt,
-                    "images": [frame.base64_jpeg],
-                },
-            ],
-        }
+    def _safe_error(self, message: str) -> ProviderError:
+        return super()._safe_error(
+            f"Ollama error at {self.base_url} (ensure `ollama serve` is running and "
+            f"`ollama pull {self.model}` succeeded): {message}"
+        )
 
-        try:
-            data = await self._post_json_with_retry(
-                f"{self.base_url}/api/chat",
-                json_payload=payload,
-            )
-        except ProviderError as exc:
-            raise ProviderError(
-                f"Ollama error at {self.base_url} (ensure `ollama serve` is running and "
-                f"`ollama pull {self.model}` succeeded): {exc}"
-            ) from exc
+    def _answer_text(self, data: dict[str, Any]) -> str:
+        return data["message"]["content"]
 
-        try:
-            text = data["message"]["content"]
-        except (KeyError, TypeError) as exc:
-            raise ProviderError(f"Unexpected Ollama response shape: {data}") from exc
-
-        return extract_plan_from_text(text)
+    def _delta_text(self, event: dict[str, Any]) -> str:
+        return str((event.get("message") or {}).get("content") or "")

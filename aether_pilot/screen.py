@@ -5,12 +5,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Optional
 
 from PIL import Image, ImageChops
 
 from aether_pilot.platform_utils import import_pyautogui
+
+Area = tuple[int, int, int, int]  # left, top, right, bottom
 
 
 @dataclass(frozen=True)
@@ -60,12 +63,39 @@ def compute_dhash(img: Image.Image, hash_size: int = 8) -> int:
     return bits
 
 
+def make_thumbnail(img: Image.Image) -> Image.Image:
+    """A small grayscale copy, for telling whether two screens look the same."""
+    small = img.resize((160, 90), Image.Resampling.BOX)
+    return (small if small.mode == "RGB" else small.convert("RGB")).convert("L")
+
+
 def visibly_different(before: Image.Image, after: Image.Image) -> bool:
     """Compare two small grayscale thumbnails, ignoring anything as narrow as a blinking caret."""
     if before.size != after.size:
         return True
     box = ImageChops.difference(before, after).point(lambda d: 255 if d > 12 else 0).getbbox()
     return box is not None and (box[2] - box[0] >= 3 or box[3] - box[1] >= 6)
+
+
+@dataclass(frozen=True)
+class Glance:
+    """A thumbnail of the screen, for noticing changes in the user's apps."""
+
+    image: Image.Image
+    own_areas: tuple[Area, ...] = ()  # parts of the thumbnail that show Aether Pilot itself
+
+    def differs_from(self, other: Glance, around: Optional[tuple[int, int]] = None) -> bool:
+        """Did the screen visibly change, optionally only near a point (0..1000)?"""
+        images = []
+        for image in (self.image, other.image):
+            image = image.copy()
+            for area in (*self.own_areas, *other.own_areas):
+                image.paste(0, area)
+            if around is not None:
+                x, y = around[0] * image.width // 1000, around[1] * image.height // 1000
+                image = image.crop((x - 12, y - 8, x + 13, y + 9))
+            images.append(image)
+        return visibly_different(*images)
 
 
 def hamming_distance(h1: int, h2: int) -> int:
@@ -84,6 +114,7 @@ class ScreenFrame:
     sha256: str
     dhash: int = 0
     changed_from_previous: bool = True
+    glance: Optional[Glance] = field(default=None, repr=False, compare=False)
 
     @property
     def base64_jpeg(self) -> str:
@@ -92,6 +123,12 @@ class ScreenFrame:
     @property
     def data_url(self) -> str:
         return f"data:image/jpeg;base64,{self.base64_jpeg}"
+
+
+def _open_mss():
+    import mss  # Lazy import so headless environments can import this module
+
+    return (getattr(mss, "MSS", None) or mss.mss)()  # newer versions renamed it
 
 
 class ScreenCapture:
@@ -112,14 +149,16 @@ class ScreenCapture:
         self._last_hash: Optional[str] = None
         self._prev_dhash: Optional[int] = None
         self._last_dhash: Optional[int] = None
-        self._last_thumb: Optional[Image.Image] = None
+        self._last_glance: Optional[Glance] = None
+        # Aether Pilot's own window and click marks also change what is on screen, which says
+        # nothing about the user's apps
+        self.own_window: Callable[[], Optional[Area]] = lambda: None
+        self.own_marks: Callable[[], tuple[Area, ...]] = lambda: ()
 
     @staticmethod
     def list_monitors() -> list[MonitorBounds]:
         """Return available desktop monitors (1-indexed physical list)."""
-        import mss
-
-        with mss.mss() as sct:
+        with _open_mss() as sct:
             out: list[MonitorBounds] = []
             for raw_mon in sct.monitors[1:]:
                 out.append(
@@ -145,30 +184,60 @@ class ScreenCapture:
             pass
         return None
 
+    def _raw_monitor(self, sct) -> dict:
+        monitors = sct.monitors
+        idx = self.monitor_index if 1 <= self.monitor_index < len(monitors) else 1
+        return monitors[idx]
+
+    def _bounds(self, raw_mon: dict) -> MonitorBounds:
+        left, top = int(raw_mon["left"]), int(raw_mon["top"])
+        logical_w: Optional[int] = None
+        logical_h: Optional[int] = None
+        # pyautogui reports the primary display, which always sits at the origin
+        if left == 0 and top == 0:
+            logical = self._detect_logical_primary_size()
+            if logical is not None:
+                logical_w, logical_h = logical
+        return MonitorBounds(
+            left=left,
+            top=top,
+            width=int(raw_mon["width"]),
+            height=int(raw_mon["height"]),
+            logical_width=logical_w,
+            logical_height=logical_h,
+        )
+
+    def _glance(self, img: Image.Image, bounds: MonitorBounds, *areas: Area) -> Glance:
+        """Shrink a screenshot, noting which parts show Aether Pilot itself."""
+        window = self.own_window()
+        fx, fy = 160 / bounds.target_width, 90 / bounds.target_height
+        return Glance(
+            make_thumbnail(img),
+            tuple(
+                (
+                    int((left - bounds.left) * fx),
+                    int((top - bounds.top) * fy),
+                    int((right - bounds.left) * fx) + 1,
+                    int((bottom - bounds.top) * fy) + 1,
+                )
+                for left, top, right, bottom in (*areas, *([window] if window else []))
+            ),
+        )
+
+    def peek(self) -> Glance:
+        """Take a quick look at the screen, without affecting `changed_from_previous`."""
+        with _open_mss() as sct:
+            raw_mon = self._raw_monitor(sct)
+            shot = sct.grab(raw_mon)
+        pixels = Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX", 0, 1)
+        bounds = self._bounds(raw_mon)
+        return self._glance(pixels, bounds, *self.own_marks())
+
     def capture(self) -> ScreenFrame:
         """Capture the active monitor and return a compressed ScreenFrame."""
-        import mss  # Lazy import so headless environments can import this module
-
-        with mss.mss() as sct:
-            monitors = sct.monitors
-            idx = self.monitor_index if 1 <= self.monitor_index < len(monitors) else 1
-            raw_mon = monitors[idx]
-            logical_w: Optional[int] = None
-            logical_h: Optional[int] = None
-            # pyautogui reports the primary display, which always sits at the origin
-            if int(raw_mon["left"]) == 0 and int(raw_mon["top"]) == 0:
-                logical = self._detect_logical_primary_size()
-                if logical is not None:
-                    logical_w, logical_h = logical
-
-            bounds = MonitorBounds(
-                left=int(raw_mon["left"]),
-                top=int(raw_mon["top"]),
-                width=int(raw_mon["width"]),
-                height=int(raw_mon["height"]),
-                logical_width=logical_w,
-                logical_height=logical_h,
-            )
+        with _open_mss() as sct:
+            raw_mon = self._raw_monitor(sct)
+            bounds = self._bounds(raw_mon)
             shot = sct.grab(raw_mon)
             img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
@@ -178,14 +247,16 @@ class ScreenCapture:
         """Resize and JPEG-compress a PIL image into a ScreenFrame with perceptual diff."""
         if img.mode != "RGB":
             img = img.convert("RGB")
+        glance = self._glance(img, bounds)
 
         if self.max_width > 0 and img.width > self.max_width:
             ratio = self.max_width / float(img.width)
             new_height = max(1, round(img.height * ratio))
-            img = img.resize((self.max_width, new_height), Image.Resampling.LANCZOS)
+            img = img.resize(
+                (self.max_width, new_height), Image.Resampling.LANCZOS, reducing_gap=3.0
+            )
 
-        dhash_val = compute_dhash(img)
-        thumb = img.convert("L").resize((160, 90), Image.Resampling.BOX)
+        dhash_val = compute_dhash(glance.image)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=self.jpeg_quality, optimize=True)
         jpeg_bytes = buf.getvalue()
@@ -196,15 +267,16 @@ class ScreenCapture:
         self._last_hash = digest
         self._last_dhash = dhash_val
 
-        prev_thumb, self._last_thumb = self._last_thumb, thumb
+        previous, self._last_glance = self._last_glance, glance
 
-        if self._prev_hash is None or self._prev_dhash is None or prev_thumb is None:
+        if self._prev_hash is None or self._prev_dhash is None or previous is None:
             changed = True
         else:
             # The coarse hash alone misses typed words and ticked boxes
             changed = digest != self._prev_hash and (
-                hamming_distance(dhash_val, self._prev_dhash) > self.dhash_threshold
-                or visibly_different(prev_thumb, thumb)
+                glance.differs_from(previous)
+                or not glance.own_areas
+                and hamming_distance(dhash_val, self._prev_dhash) > self.dhash_threshold
             )
 
         return ScreenFrame(
@@ -215,6 +287,7 @@ class ScreenCapture:
             sha256=digest,
             dhash=dhash_val,
             changed_from_previous=changed,
+            glance=glance,
         )
 
     def has_changed(self, frame: ScreenFrame) -> bool:

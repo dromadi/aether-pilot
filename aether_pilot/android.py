@@ -90,6 +90,8 @@ def _adb_base(serial: str = "") -> list[str]:
 class AndroidScreenCapture(ScreenCapture):
     """Captures the screen of an ADB-connected Android device."""
 
+    peek = None  # every look takes a full screenshot over USB
+
     def __init__(
         self,
         serial: str = "",

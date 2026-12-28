@@ -113,6 +113,9 @@ class AetherDesktopApp:
             on_confirm=self._request_confirmation_async,
         )
 
+        self.agent.screen.own_window = lambda: self.hud.screen_area
+        self.agent.screen.own_marks = lambda: self.overlay.active_marks
+
         self.remote: Optional[RemoteControl] = None  # set when an MCP client gives the orders
         if mcp_server is not None:
             self.remote = RemoteControl(self.agent, self.bridge.remote_activity.emit)

@@ -145,6 +145,8 @@ async def run_agent(
             outcome = "bertanya"
     finally:
         await agent.close()
+    if agent.timings:
+        print("    " + ", ".join(f"{part} {spent:.1f} s" for part, spent in agent.timings.items()))
 
     # A late but correct result still counts as a failure: the limit is part of the task
     success, violation = score(task, ctx, answer)

@@ -20,7 +20,7 @@ from aether_pilot.providers.gemini_live import (
     LiveConnectionLost,
     parse_live_actions,
 )
-from aether_pilot.screen import ScreenFrame
+from aether_pilot.screen import Glance, ScreenFrame
 from aether_pilot.voice import LiveAudio, VoiceError
 
 AudioFactory = Callable[[Callable[[bytes], None]], LiveAudio]
@@ -30,6 +30,7 @@ class LiveRunner:
     """Runs one live session on top of an agent's screen, safety checks and executor."""
 
     FRAME_INTERVAL = 1.0  # the API accepts at most one frame per second
+    WATCH_INTERVAL = 0.1  # how often to check whether the screen changed
     KEEPALIVE_SECONDS = 20.0  # resend an unchanged screen: the API drops silent sessions
     IDLE_SECONDS = 45.0  # with a goal, how long the model may do nothing before a reminder
     MAX_RECONNECTS = 3
@@ -54,7 +55,9 @@ class LiveRunner:
         self._cancelled: set[str] = set()
         self._active_call = ""
         self._capture_lock = asyncio.Lock()
+        self._frame_lock = asyncio.Lock()
         self._sent_frame = ""
+        self._sent_glance: Optional[Glance] = None
         self._sent_at = 0.0
         self._ui = UIElementSnapshot()
         self._dom = DOMSnapshot()
@@ -132,7 +135,7 @@ class LiveRunner:
         self._active_call = ""
         self._sent_frame = ""
         self._last_activity = time.monotonic()
-        await self._send_frame(await self._capture())
+        await self._send_frame()
         if resumed:
             text = "The connection was briefly lost. Look at the screen, then continue where you were."
             if self.goal or not self.session.resume_handle:
@@ -140,7 +143,11 @@ class LiveRunner:
         elif self.goal:
             await self.session.send_text(self.goal)
         if self.audio is not None:
-            self._status("Live: listening. Just talk.")
+            self._status(
+                "Live: listening. Just talk, also while I am speaking."
+                if self.audio.can_interrupt
+                else "Live: listening. Just talk."
+            )
         else:
             self._status("Live: connected.")
 
@@ -207,22 +214,44 @@ class LiveRunner:
         async with self._capture_lock:
             return await asyncio.to_thread(self.agent.screen.capture)
 
-    async def _send_frame(self, frame: ScreenFrame) -> None:
-        """Send a frame the model has not seen, respecting the API's frame rate."""
-        elapsed = time.monotonic() - self._sent_at
-        if frame.sha256 == self._sent_frame and elapsed < self.KEEPALIVE_SECONDS:
-            return
-        self._sent_frame = frame.sha256
-        self._sent_at = time.monotonic() + max(0.0, self.FRAME_INTERVAL - elapsed)
-        if elapsed < self.FRAME_INTERVAL:
-            await asyncio.sleep(self.FRAME_INTERVAL - elapsed)
-        await self.session.send_screen_jpeg(frame.jpeg_bytes)
+    async def _send_frame(self) -> ScreenFrame:
+        """Show the model the screen as it is now, respecting the API's frame rate."""
+        async with self._frame_lock:
+            # Wait first and look afterwards, so what we send is never old
+            await asyncio.sleep(self._sent_at + self.FRAME_INTERVAL - time.monotonic())
+            frame = await self._capture()
+            silent_for = time.monotonic() - self._sent_at
+            if frame.sha256 != self._sent_frame or silent_for >= self.KEEPALIVE_SECONDS:
+                self._sent_frame, self._sent_glance = frame.sha256, frame.glance
+                self._sent_at = time.monotonic()
+                await self.session.send_screen_jpeg(frame.jpeg_bytes)
+            return frame
 
     async def _stream_screen(self) -> None:
+        """Send a frame as soon as the screen changes.
+
+        Changes too small to notice in a glance are found by the full look every second.
+        """
+        looked_at = time.monotonic()
         while True:
-            await asyncio.sleep(self.FRAME_INTERVAL)
-            if not self._active_call and self.agent.is_running:
-                await self._send_frame(await self._capture())
+            started = time.monotonic()
+            glance = await self.agent.peek() if self._idle_screen else None
+            took = time.monotonic() - started
+            changed = (
+                glance is not None
+                and self._sent_glance is not None
+                and glance.differs_from(self._sent_glance)
+            )
+            due = time.monotonic() - looked_at >= self.FRAME_INTERVAL
+            if self._idle_screen and (changed or due):
+                await self._send_frame()
+                looked_at = time.monotonic()
+            await asyncio.sleep(max(self.WATCH_INTERVAL, took * 4))  # stay light on slow machines
+
+    @property
+    def _idle_screen(self) -> bool:
+        """The agent is not acting itself; after an action it shows the result anyway."""
+        return not self._active_call and self.agent.is_running
 
     async def _stream_audio(self) -> None:
         while True:
@@ -357,13 +386,12 @@ class LiveRunner:
         result = {"result": "; ".join(done.actions_summary)}
         if done.observation:
             result["output"] = done.observation
-        await agent.unless_interrupted(asyncio.sleep(agent.config.speed_profile()["post_delay"]))
+        await agent.settle()
         return await self._observe(result)
 
     async def _observe(self, result: dict[str, Any]) -> dict[str, Any]:
         """Show the model the screen as it is now and list its elements."""
-        frame = await self._capture()
+        frame = await self._send_frame()
         self._ui, self._dom, elements = await self.agent.collect_semantic_grounding(frame)
-        await self._send_frame(frame)
         result["screen_elements"] = elements or "No element list available; use coordinates."
         return result

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
+import sys
+
+from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -17,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from aether_pilot.agent import AgentState
 from aether_pilot.config import ActionSpeed, AetherConfig, TargetMode, TTSBackend
+from aether_pilot.screen import Area
 
 _HUD_STYLESHEET = """
 QWidget#HudCard {
@@ -128,6 +131,7 @@ class FloatingHUD(QWidget):
         super().__init__()
         self._drag_pos: QPoint | None = None
         self._state = AgentState.IDLE
+        self.screen_area: Area | None = None  # read by the agent's thread
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -421,6 +425,28 @@ class FloatingHUD(QWidget):
         self.raise_()  # a window opened since may cover the Allow button
 
     # Allow dragging the frameless HUD anywhere on screen
+    def _note_area(self) -> None:
+        """Keep `screen_area` up to date, in the coordinates that the mouse uses."""
+        if not self.isVisible():
+            self.screen_area = None
+            return
+        geo, screen = self.frameGeometry(), self.screen()
+        origin = screen.geometry()
+        scale = 1.0 if sys.platform == "darwin" else screen.devicePixelRatio()
+        left = origin.left() + round((geo.left() - origin.left()) * scale)
+        top = origin.top() + round((geo.top() - origin.top()) * scale)
+        self.screen_area = (
+            left, top, left + round(geo.width() * scale), top + round(geo.height() * scale)
+        )
+
+    def event(self, event) -> bool:
+        handled = super().event(event)
+        if event.type() in (
+            QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide
+        ):
+            self._note_area()
+        return handled
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()

@@ -110,7 +110,7 @@ class SettingsDialog(QDialog):
         self.voice_lang.setPlaceholderText("id, en, ja, ...")
         voice_form.addRow("Primary Language:", self.voice_lang)
 
-        self.live_headphones = QCheckBox("I use headphones: let me interrupt while it is speaking")
+        self.live_headphones = QCheckBox("I use headphones (no echo removal needed)")
         self.live_headphones.setChecked(self._config.live_headphones)
         voice_form.addRow("Live Mode:", self.live_headphones)
 
@@ -123,7 +123,7 @@ class SettingsDialog(QDialog):
         self.enable_ocr.setChecked(self._config.enable_ocr_context)
         voice_form.addRow(self.enable_ocr)
 
-        self.show_annotations = QCheckBox("Show transparent on-screen annotations & ripples")
+        self.show_annotations = QCheckBox("Show transparent on-screen annotations && ripples")
         self.show_annotations.setChecked(self._config.show_overlay_annotations)
         voice_form.addRow(self.show_annotations)
 
@@ -164,7 +164,7 @@ class SettingsDialog(QDialog):
         dev_form.addRow(self.enable_ax)
 
         self.enable_cdp = QCheckBox(
-            "Enable Browser CDP Bridge (100% exact DOM click & type without mouse hijack)"
+            "Enable Browser CDP Bridge (100% exact DOM click && type without mouse hijack)"
         )
         self.enable_cdp.setChecked(self._config.enable_browser_bridge)
         dev_form.addRow(self.enable_cdp)
@@ -182,13 +182,13 @@ class SettingsDialog(QDialog):
         safe_form = QFormLayout(safe_tab)
 
         self.confirm_risky = QCheckBox(
-            "Pause & ask before risky actions (delete, send, pay, mutating MCP)"
+            "Pause && ask before risky actions (delete, send, pay, mutating MCP)"
         )
         self.confirm_risky.setChecked(self._config.confirm_risky_actions)
         safe_form.addRow(self.confirm_risky)
 
         self.click_approval = QCheckBox(
-            "Strict Click Approval (preview amber crosshair & approve every click)"
+            "Strict Click Approval (preview amber crosshair && approve every click)"
         )
         self.click_approval.setChecked(self._config.click_approval_mode)
         safe_form.addRow(self.click_approval)

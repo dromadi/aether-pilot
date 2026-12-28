@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
+import random
 import sys
 import time
 from array import array
@@ -323,6 +325,29 @@ async def test_live_typed_text_reaches_the_model_and_static_screen_is_not_resent
         assert await live(agent, g) == "Live session stopped."
 
 
+async def test_changes_are_shown_at_once_but_not_more_than_one_per_second(live, monkeypatch):
+    monkeypatch.setattr("aether_pilot.live.LiveRunner.FRAME_INTERVAL", 0.8)
+    times = []
+
+    async def script(g):
+        await g.until(lambda: len(g.frames) == 1)
+        await asyncio.sleep(1.0)
+        for number in (2, 3):
+            agent.screen.shade += 90
+            changed = time.monotonic()
+            await g.until(lambda number=number: len(g.frames) == number)
+            times.append(time.monotonic() - changed)
+        agent.stop()
+        await asyncio.sleep(5)
+
+    agent = make_agent()
+    agent.screen.peek = lambda: agent.screen.capture().glance
+    async with FakeGemini(script) as g:
+        await live(agent, g)
+    assert times[0] < 0.5  # the screen had been still for a while
+    assert 0.6 < times[1]  # the API accepts no more
+
+
 # --- Audio ------------------------------------------------------------------
 
 
@@ -355,7 +380,12 @@ def tone(level, blocks=1):
     return array("h", [level, -level] * 400).tobytes() * blocks
 
 
-async def test_live_audio_flows_both_ways(live, sd):
+@pytest.fixture
+def no_echo_canceller(monkeypatch):
+    monkeypatch.setitem(sys.modules, "livekit.rtc", None)
+
+
+async def test_live_audio_flows_both_ways(live, sd, no_echo_canceller):
     async def script(g):
         await g.until(lambda: len(sd.streams) == 2)
         speaker, mic = sd.streams
@@ -377,6 +407,110 @@ async def test_live_audio_flows_both_ways(live, sd):
     async with FakeGemini(script) as g:
         await live(agent, g, audio_factory=voice.LiveAudio)
         assert g.audio.count(tone(900)) == 1
+
+
+class Room:
+    """A speaker and a microphone in one room, driven through the real audio callbacks."""
+
+    def __init__(self, monkeypatch, echo=0.4, **kwargs):
+        self.now, self.sent, self.recent = 0.0, [], array("h", bytes(2 * 16000))
+        monkeypatch.setattr(voice.time, "monotonic", lambda: self.now)
+        self.audio = voice.LiveAudio(self.sent.append, **kwargs)
+        self.echo, self.random = echo, random.Random(1)
+
+    def pass_time(self, seconds, user=None):
+        """Let time go by while the user says `user` (or nothing). Returns what was sent."""
+        first = len(self.sent)
+        for block in range(round(seconds * 20)):
+            out = bytearray(2400)
+            self.audio._on_output(out, 1200, None, None)
+            played = array("h", bytes(out))
+            # 24 kHz to 16 kHz: the middle one of every three samples becomes an average
+            for i in range(0, 1200, 3):
+                self.recent.extend((played[i], (played[i + 1] + played[i + 2]) // 2))
+            start = len(self.recent) - 800 - 960  # the sound arrives 60 ms later
+            mic = array("h", bytes(1600))
+            for i in range(800):
+                heard = self.echo * (self.recent[start + i] + 0.3 * self.recent[start + i - 400])
+                spoken = user[(block * 800 + i) % len(user)] if user else 0
+                mic[i] = int(max(-32768, min(32767, heard + spoken + self.random.gauss(0, 20))))
+            self.now += 0.05
+            self.audio._on_input(mic.tobytes(), 800, None, None)
+        return b"".join(self.sent[first:])
+
+
+def speech(seconds, rate, pitch, loudness, seed):
+    """Something with the rhythm and overtones of a voice."""
+    rnd, samples, phase = random.Random(seed), array("h"), 0.0
+    for _ in range(round(seconds * 6)):  # syllables
+        strength = rnd.choice((0.0, 0.6, 1.0, 1.0)) * loudness
+        tone_now, colour = pitch * rnd.uniform(0.85, 1.2), [rnd.uniform(0.1, 1) / k for k in range(1, 13)]
+        length = rate // 6
+        for i in range(length):
+            phase += 2 * math.pi * tone_now / rate
+            wave = sum(a * math.sin(k * phase) for k, a in enumerate(colour, start=1))
+            samples.append(int(strength * wave * math.sin(math.pi * i / length)))
+    return samples
+
+
+def test_user_can_interrupt_without_headphones(monkeypatch):
+    pytest.importorskip("livekit.rtc")
+    echoes, heard = 0, 0
+    for seed in range(6):
+        room = Room(monkeypatch)
+        assert room.audio.can_interrupt
+        room.audio.play(speech(6, 24000, 120, 5000, seed=seed).tobytes())
+        echoes += any(room.pass_time(4))
+        user = speech(1.5, 16000, 210, 5000, seed=seed + 50)
+        heard += voice.pcm16_rms(room.pass_time(1.5, user=user)) > 300
+    assert heard >= 5
+    assert echoes <= 2  # now and then a short burst of its own voice is left
+
+
+def test_nothing_is_heard_while_muted(monkeypatch):
+    pytest.importorskip("livekit.rtc")
+    room = Room(monkeypatch)
+    room.audio.muted = True
+    assert not any(room.pass_time(1, user=speech(1, 16000, 210, 5000, seed=4)))
+
+
+def test_microphone_is_silenced_without_echo_canceller(monkeypatch, no_echo_canceller):
+    room = Room(monkeypatch)
+    assert not room.audio.can_interrupt
+    room.audio.play(speech(2, 24000, 120, 5000, seed=2).tobytes())
+    user = speech(1, 16000, 210, 5000, seed=4)
+    assert not any(room.pass_time(1, user=user))
+    room.pass_time(1.5)
+    assert any(room.pass_time(0.5, user=user))
+
+
+def test_failing_echo_canceller_falls_back_to_silence(monkeypatch):
+    class Broken:
+        delay_ms = 0
+
+        def played(self, *_):
+            raise RuntimeError("gone")
+
+        clean = played
+
+    monkeypatch.setattr(voice, "EchoCanceller", Broken)
+    room = Room(monkeypatch)
+    room.audio.play(speech(1, 24000, 120, 5000, seed=2).tobytes())
+    assert not any(room.pass_time(0.5))
+    assert not room.audio.can_interrupt
+
+
+def test_interruption_keeps_the_beginning_of_the_sentence():
+    gate = voice.BargeInGate()
+    quiet, loud = tone(20), tone(4000)
+    for _ in range(gate.ADAPTING):
+        assert not any(gate.feed(quiet, tone(1000), True))
+    assert not any(gate.feed(loud, loud, True))  # one block may be left-over echo
+    assert gate.feed(loud, loud, True).endswith(loud + loud)
+    for _ in range(gate.CLOSE_AFTER - 1):
+        assert gate.feed(quiet, quiet, True) == quiet  # a pause between words
+    gate.feed(quiet, quiet, True)
+    assert not any(gate.feed(quiet, quiet, True))
 
 
 async def test_live_without_microphone_continues_as_text(live, monkeypatch):

@@ -37,7 +37,8 @@ memakai cara ketiga.
 ## Cara kerjanya
 
 Satu langkah di `agent.py`: ambil layar → kenali tombol → minta rencana ke model → periksa
-keamanan → jalankan → ulangi.
+keamanan → jalankan → tunggu layar tenang → ulangi. Aksi dijalankan satu per satu **selagi model
+masih menulis** (`providers/streaming.py`), jadi tiap aksi diperiksa sendiri-sendiri.
 
 Tombol dikenali dari sumber paling pasti lebih dulu:
 
@@ -53,7 +54,7 @@ Tombol dikenali dari sumber paling pasti lebih dulu:
 | `executor.py`, `android.py` | Menggerakkan mouse dan keyboard, atau ponsel |
 | `accessibility.py`, `browser_bridge.py`, `ocr.py`, `screen.py` | Membaca layar |
 | `providers/` | Sambungan ke tiap model; prompt ada di `providers/base.py` |
-| `live.py`, `voice.py`, `tts.py` | Mode Live, mikrofon, dan suara |
+| `live.py`, `voice.py`, `tts.py` | Mode Live, mikrofon, peredam gema, dan suara |
 | `mcp_server.py`, `mcp_setup.py` | Dipakai **oleh** Claude/ChatGPT, dan tombol Connect-nya |
 | `mcp_client.py` | Kebalikannya: Aether Pilot memakai server MCP lain |
 | `ui/` | Jendela melayang, Settings, panduan awal, dan tanda di layar |
@@ -97,6 +98,8 @@ pytest -q
 
 - Tes tidak butuh API key. Tes yang butuh Chromium atau PySide6 dilewati kalau tidak ada.
 - Setiap perbaikan bug disertai tes yang **gagal di kode lama**.
+- Uji kecepatan tanpa API key: `python benchmarks/measure_speed.py` (tambah `--mouse` untuk mouse
+  sungguhan). Bandingkan angka sebelum dan sesudah kalau mengubah alur utama.
 - Uji kemampuan dengan model asli: `benchmarks/README.md`. Ini butuh API key dan memakai kuota.
 - Perubahan tampilan perlu dilihat langsung, bukan hanya lulus tes.
 
@@ -109,6 +112,11 @@ pytest -q
 - **UI hanya boleh diubah dari thread utama Qt.** Dari thread lain, kirim sinyal lewat `_QtBridge`.
 - **Layar bisa berubah** antara dilihat dan diklik. Pertahankan pemeriksaan ulang di `execute_plan`.
 - **Proses tambahan di Windows** memakai `windows_no_window_kwargs()` supaya jendela hitam tidak muncul.
+- **Jawaban yang putus di tengah** hanya boleh diminta ulang kalau belum ada aksi yang jalan.
+- **Jendela dan tanda klik kita sendiri ikut terfoto.** Saat membandingkan layar, pakai `Glance`,
+  yang mengabaikannya.
+- **Batas peredam gema** di `BargeInGate` disetel lewat simulasi. Setelan yang bagus di data
+  penyetelan ternyata gagal di suara lain, jadi selalu uji pada suara yang belum pernah dipakai.
 - **Python 3.10** masih didukung, jadi `tomllib` tidak selalu ada.
 
 ## Git dan rilis
@@ -123,9 +131,12 @@ pytest -q
 
 Bagian ini cepat basi. Periksa PR, rilis, dan `git log` sebelum memakainya, lalu perbarui.
 
-- Rilis publik terakhir **v2.1.0** belum berisi perbaikan bug dan mode Live baru (PR #2, sudah di
-  `main`), juga belum berisi server MCP (PR #3).
-- `.exe` hasil build sudah terbukti tersambung sebagai server MCP dan melihat layar di Windows.
+- Rilis publik terakhir **v2.1.0** belum berisi PR #2 (perbaikan bug, Live baru) dan PR #3 (server
+  MCP). Keduanya sudah di `main`.
+- Terbaru: kejar ketertinggalan dari Skydive (bertindak selagi model menulis, menunggu layar tenang,
+  Live tanpa headphone). Periksa apakah sudah masuk `main`.
+- Workflow Release menjalankan `.exe` hasil build: membuka browser, mengetik, dan mengeklik dengan
+  mouse sungguhan di Windows dan Linux.
 - **Belum pernah diuji:** aplikasi desktop Claude dan ChatGPT asli, API key asli, layanan Gemini
-  Live asli, mikrofon dan speaker, ponsel Android sungguhan, dan macOS.
+  Live asli, mikrofon dan speaker asli, ponsel Android sungguhan, dan pemakaian tangan di macOS.
 - Belum ada: server MCP lewat alamat web, dan menu untuk menambah server MCP lain di Settings.

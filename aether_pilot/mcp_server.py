@@ -229,7 +229,7 @@ class RemoteControl:
         text = "\n".join(done.actions_summary)
         if done.observation and done.observation not in text:
             text += f"\nResult: {done.observation}"
-        await agent.unless_interrupted(asyncio.sleep(agent.config.speed_profile()["post_delay"]))
+        await agent.settle()
         return [{"type": "text", "text": text}, *await self._look()]
 
 

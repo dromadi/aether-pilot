@@ -59,9 +59,10 @@ aether-pilot --onboarding
 
 - **5 Pluggable AI Brains:** **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, and **100% Offline Ollama** (`qwen2.5vl:7b`, `llama3.2-vision`).
 - **Two-Way Voice (STT + Jarvis TTS) & Mid-Task Steering:** Speak via **Local Offline Whisper**, **Gemini Audio**, or **OpenAI Whisper**; hear concise **Jarvis Voice Replies** (`--tts system`) with instant barge-in cancellation.
-- **Live Mode (real time, Gemini API key):** press **Live** and just talk. The model watches your screen, hears you, answers aloud and acts, and stops at once when you interrupt. Your screen and microphone are streamed to Google while it is on. With speakers, the mic is silenced while it talks; turn on "I use headphones" in Settings to interrupt it mid-sentence.
+- **Live Mode (real time, Gemini API key):** press **Live** and just talk. The model watches your screen, hears you, answers aloud and acts, and stops at once when you interrupt. Your screen and microphone are streamed to Google while it is on. You can talk over it without headphones: its own voice is removed from the microphone signal.
 - **Hands-Free Mic:** press **Mic**, say one command, and it is sent when you stop talking. Works with the installers, no Python needed.
-- **Fast Speed Setting:** asks the AI to think briefly and fills whole forms in one step. Quicker, but may be less accurate on hard tasks.
+- **Acts While the AI Is Still Writing:** the first action starts as soon as it is written, whole forms are filled in one step, and the next look waits until the screen is still instead of a fixed pause.
+- **Three Speeds:** **Balanced** lets the AI think fully at the start and after a problem, and briefly while things go smoothly. **Fast** always asks for brief thinking (quicker, but may be less accurate on hard tasks), **Deliberate** never does.
 - **Works From Claude and ChatGPT:** let the Claude or ChatGPT desktop app drive your computer through Aether Pilot, using your plan there instead of an API key. See [below](#use-it-from-claude-or-chatgpt).
 - **Desktop + Android ADB Pilot + MCP Bridge:** Drive desktop apps, Android phones (`--android`), and stdio **Model Context Protocol** tools.
 - **Transparent Overlay, System Tray & Live Telemetry HUD:** Click ripples, drag trajectory arrows, amber **Click Approval target crosshairs**, 1-click **Browser** launcher, and collapsible Live Activity & Latency Drawer.
@@ -87,8 +88,8 @@ Other MCP clients: run `aether-pilot --mcp` over stdio. If you move the download
 
 | | ChatGPT Skydive | Aether Pilot |
 |---|---|---|
-| Sees the screen | Continuous video | One frame per second in Live mode, otherwise one screenshot per step |
-| Voice | Streams to the model, can be interrupted | Same in Live mode (needs headphones to interrupt while it speaks) |
+| Sees the screen | Continuous video | Live mode: as soon as something changes, at most one frame per second (a limit of the Gemini API). Otherwise one screenshot per step, and the target is checked again right before a click |
+| Voice | Streams to the model, can be interrupted | Same in Live mode, also without headphones (tested with simulated rooms, not yet with many real microphones) |
 | AI model | OpenAI only | Your choice, including offline (Live mode: Gemini only) |
 | Platforms | macOS, Windows | macOS, Windows, Linux, Android |
 | Cost | Eligible ChatGPT plans | Free and open source; you pay your own API usage |
@@ -151,7 +152,7 @@ aether_pilot/
 ├── mcp_server.py        # MCP server mode: Claude / ChatGPT see and act through the same guardrails
 ├── mcp_setup.py         # Adds Aether Pilot to the Claude Desktop & ChatGPT / Codex config files
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
-├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
+├── voice.py             # Mic recorder, Live audio with echo cancellation + Local Whisper / Gemini / OpenAI STT
 ├── live.py              # Real-time Gemini Live session: streams screen + mic, speaks, acts, handles interruptions
 ├── agent.py             # Hybrid observe -> ground (CDP+AX+OCR) -> guard -> act loop
 ├── providers/           # Pooled & retried adapters: Gemini, Gemini Live WS, OpenAI, Anthropic, OpenRouter, Ollama
@@ -161,6 +162,7 @@ packaging/
 ├── generate_icons.py    # Pillow orb icon generator (.png, .ico, macOS .icns)
 ├── pyinstaller_entry.py # Frozen-bundle entry point with freeze_support()
 ├── build_binary.py      # Cross-platform PyInstaller driver, Info.plist patcher & macOS DMG packer
+├── check_mcp.py         # Lets a built app fill in a page with the browser, mouse and keyboard
 └── build_appimage.sh    # Linux AppDir + AppImage assembler
 ```
 
