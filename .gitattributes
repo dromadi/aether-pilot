@@ -1,0 +1,4 @@
+# Shell scripts must stay LF (a CRLF checkout breaks bash); batch files need CRLF.
+*.sh       text eol=lf
+*.command  text eol=lf
+*.bat      text eol=crlf

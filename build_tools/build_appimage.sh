@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-python3 -m packaging.build_binary --onedir-linux
+python3 -m build_tools.build_binary --onedir-linux
 
 APP_DIR="${REPO_ROOT}/AppDir"
 rm -rf "${APP_DIR}"

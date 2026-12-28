@@ -31,10 +31,10 @@ jobs:
           pip install pydantic python-dotenv httpx websockets Pillow pytest pytest-asyncio ruff
 
       - name: Lint with Ruff
-        run: ruff check aether_pilot tests
+        run: ruff check aether_pilot tests build_tools
 
       - name: Bytecode compilation check
-        run: python -m compileall -q aether_pilot tests
+        run: python -m compileall -q aether_pilot tests build_tools
 
       - name: Run System & Security Self-Audit (--doctor)
         run: python -m aether_pilot --doctor

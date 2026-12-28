@@ -9,6 +9,7 @@ Supports non-blocking speech synthesis with instant barge-in cancellation:
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -81,14 +82,21 @@ class JarvisSpeaker:
 
     @staticmethod
     def _build_system_command(text: str) -> Optional[list[str]]:
+        text = text.lstrip("- ")  # never let speech text be read as a CLI option
+        if not text:
+            return None
         if sys.platform == "darwin" and shutil.which("say"):
             return ["say", text]
         if os.name == "nt" and shutil.which("powershell"):
-            safe = text.replace("'", "''")
+            # Base64 keeps model text out of the script: PowerShell also treats curly
+            # quotes as string delimiters, so escaping only ' allows code injection.
+            encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
             ps = (
                 "Add-Type -AssemblyName System.Speech; "
                 "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                f"$s.Speak('{safe}');"
+                "$t = [Text.Encoding]::UTF8.GetString("
+                f"[Convert]::FromBase64String('{encoded}')); "
+                "$s.Speak($t);"
             )
             return ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps]
         for binary in ("spd-say", "espeak-ng", "espeak"):

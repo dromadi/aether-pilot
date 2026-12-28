@@ -43,11 +43,11 @@ jobs:
 
       - name: Build Windows/macOS installer bundle
         if: runner.os != 'Linux'
-        run: python packaging/build_binary.py
+        run: python build_tools/build_binary.py
 
       - name: Build Linux AppImage
         if: runner.os == 'Linux'
-        run: bash packaging/build_appimage.sh
+        run: bash build_tools/build_appimage.sh
 
       - name: Verify built artifact exists
         shell: bash

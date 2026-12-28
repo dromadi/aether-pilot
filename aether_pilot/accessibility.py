@@ -55,6 +55,15 @@ class UIElementSnapshot:
     def get(self, elem_id: int) -> Optional[UIElement]:
         return self.by_id.get(int(elem_id))
 
+    def element_at(self, x: int, y: int) -> Optional[UIElement]:
+        """Return the smallest control whose bounds contain a normalized 0..1000 point."""
+        hits = [
+            el
+            for el in self.elements
+            if abs(x - el.x) * 2 <= el.width and abs(y - el.y) * 2 <= el.height
+        ]
+        return min(hits, key=lambda el: el.width * el.height, default=None)
+
     def format_for_prompt(self, max_items: int = 55) -> str:
         if not self.elements:
             return ""
@@ -238,7 +247,8 @@ def capture_android_accessibility(
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=6,
             check=False,
             **windows_no_window_kwargs(),
@@ -256,7 +266,8 @@ def capture_android_accessibility(
             cat_proc = subprocess.run(
                 _adb_base(valid_serial) + ["exec-out", "cat", "/sdcard/aether_uidump.xml"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 check=False,
                 **windows_no_window_kwargs(),
@@ -378,6 +389,7 @@ def _capture_windows_uia(monitor: MonitorBounds, max_elements: int = 60) -> UIEl
         return UIElementSnapshot(source="windows-dotnet-uia")
 
     ps_script = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type @"
@@ -415,14 +427,15 @@ foreach ($el in $all) {
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
             **windows_no_window_kwargs(),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return UIElementSnapshot(source="windows-dotnet-uia")
-        payload = json.loads(proc.stdout.strip())
+        payload = json.loads(proc.stdout.lstrip("\ufeff").strip())
     except Exception:
         return UIElementSnapshot(source="windows-dotnet-uia")
 

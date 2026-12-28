@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -107,7 +108,8 @@ def validate_browser_url(url: str) -> str:
 
     # Auto-prefix bare domain names like "github.com" while rejecting dangerous schemes
     if "://" not in raw and not raw.lower().startswith(("javascript:", "data:", "vbscript:", "file:", "about:", "chrome:")):
-        raw = "https://" + raw
+        host = re.split(r"[/:?#]", raw, maxsplit=1)[0].lower()
+        raw = ("http://" if host in ("localhost", "127.0.0.1") else "https://") + raw
 
     parsed = urlparse(raw)
     scheme = (parsed.scheme or "").lower()
@@ -175,6 +177,8 @@ _DOM_INDEX_JS = r"""
     '[role="checkbox"]', '[role="combobox"]', '[role="textbox"]',
     '[contenteditable="true"]'
   ].join(',');
+  // Drop ids from earlier snapshots: a stale duplicate would make a click hit the wrong node
+  document.querySelectorAll('[data-aether-id]').forEach(n => n.removeAttribute('data-aether-id'));
   const nodes = Array.from(document.querySelectorAll(selectors));
   const items = [];
   let nextId = 1;
@@ -204,10 +208,10 @@ _DOM_INDEX_JS = r"""
     let label = (
       el.getAttribute('aria-label') ||
       el.getAttribute('placeholder') ||
+      (editable ? '' : el.innerText || el.value) ||
       el.getAttribute('title') ||
       el.getAttribute('name') ||
-      el.innerText ||
-      el.value ||
+      (inputType === 'password' ? '' : el.innerText || el.value) ||
       ''
     ).replace(/\s+/g, ' ').trim();
 
@@ -249,7 +253,7 @@ class BrowserCDPBridge:
     async def probe_active_page_ws(self, timeout: float = 0.35) -> Optional[str]:
         """Return the WebSocket debugger URL of the active browser tab, or None if unavailable."""
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                 resp = await client.get(f"{self.http_base}/json/list")
                 if resp.status_code != 200:
                     return None
@@ -388,6 +392,24 @@ class BrowserCDPBridge:
         await asyncio.sleep(0.8)
         return f"Navigated browser to {safe_url}"
 
+    async def describe_selector(self, selector: str) -> str:
+        """Return the real label of the node a CSS selector matches ("" when unavailable)."""
+        js = f"""
+        (() => {{
+          const el = {_build_dom_lookup_js(dom_id=None, selector=selector)};
+          if (!el) return '';
+          return [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' &&
+            ['button', 'submit', 'reset'].includes(el.type) ? el.value : '',
+            el.getAttribute('title'), el.getAttribute('href')]
+            .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200);
+        }})()
+        """
+        try:
+            res = await self._eval_js(js)
+        except BrowserBridgeError:
+            return ""
+        return res if isinstance(res, str) else ""
+
     async def click_dom(self, dom_id: Optional[int] = None, selector: str = "") -> str:
         target_expr = _build_dom_lookup_js(dom_id=dom_id, selector=selector)
         js = f"""
@@ -431,7 +453,14 @@ class BrowserCDPBridge:
           el.focus();
           const incoming = {text_json};
           const clearFirst = {clear_js};
-          if (el.isContentEditable) {{
+          if (el.tagName === 'SELECT') {{
+            const want = incoming.trim().toLowerCase();
+            const opts = Array.from(el.options);
+            const opt = opts.find(o => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want)
+              || opts.find(o => want && o.text.toLowerCase().includes(want));
+            if (!opt) return {{ ok: false, error: 'No matching option in dropdown' }};
+            el.value = opt.value;
+          }} else if (el.isContentEditable) {{
             el.innerText = clearFirst ? incoming : (el.innerText + incoming);
           }} else {{
             const nextVal = clearFirst ? incoming : ((el.value || '') + incoming);

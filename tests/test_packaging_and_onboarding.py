@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -15,8 +16,8 @@ from PIL import Image
 from aether_pilot.config import AetherConfig, ProviderName
 from aether_pilot.onboarding_probe import verify_provider_connection_async
 from aether_pilot.platform_utils import is_frozen_app, windows_no_window_kwargs
-from packaging.build_binary import build_pyinstaller_args, patch_macos_info_plist
-from packaging.generate_icons import generate_icons
+from build_tools.build_binary import build_pyinstaller_args, patch_macos_info_plist
+from build_tools.generate_icons import generate_icons
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -181,16 +182,27 @@ def test_platform_utils_frozen_and_windows_kwargs():
         assert windows_no_window_kwargs() == {}
 
 
+def _find_bash() -> str | None:
+    if os.name != "nt":
+        return shutil.which("bash")
+    # Bare `bash` on Windows can resolve to the WSL launcher, which fails without a distro
+    git_bash = Path(os.getenv("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
+    return str(git_bash) if git_bash.exists() else None
+
+
 def test_shell_scripts_syntax_valid():
+    bash = _find_bash()
+    if bash is None:
+        pytest.skip("bash not available")
     for rel in (
         "install.sh",
         "AetherPilot-macOS.command",
-        "packaging/build_appimage.sh",
+        "build_tools/build_appimage.sh",
     ):
         script_path = REPO_ROOT / rel
         assert script_path.exists(), f"Missing {rel}"
         proc = subprocess.run(
-            ["bash", "-n", str(script_path)],
+            [bash, "-n", str(script_path)],
             capture_output=True,
             text=True,
             check=False,

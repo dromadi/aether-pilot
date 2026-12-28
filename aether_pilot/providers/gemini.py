@@ -61,7 +61,6 @@ class GeminiProvider(BaseProvider):
                 }
             ],
             "generationConfig": {
-                "temperature": 0.15,
                 "responseMimeType": "application/json",
             },
         }
@@ -72,7 +71,8 @@ class GeminiProvider(BaseProvider):
             json_payload=payload,
         )
         try:
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            parts = data["candidates"][0]["content"]["parts"]
+            text = "".join(p["text"] for p in parts if "text" in p and not p.get("thought"))
         except (KeyError, IndexError, TypeError) as exc:
             raise self._safe_error(f"Unexpected Gemini response shape: {data}") from exc
 

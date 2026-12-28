@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -50,11 +51,12 @@ class MCPStdioClient:
         env = {**base_env, **self.config.env}
         try:
             self._proc = await asyncio.create_subprocess_exec(
-                self.config.command,
+                # Resolve npx.cmd / uvx.exe etc., which CreateProcess cannot find by bare name
+                shutil.which(self.config.command, path=env.get("PATH")) or self.config.command,
                 *self.config.args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,  # an undrained pipe would stall the server
                 env=env,
                 limit=4 * 1024 * 1024,  # 4 MB line buffer for large tool schemas
             )
@@ -143,7 +145,7 @@ class MCPStdioClient:
                     msg = json.loads(line.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
                     continue
-                if msg.get("id") != req_id:
+                if not isinstance(msg, dict) or msg.get("id") != req_id:
                     continue
                 if "error" in msg:
                     raise MCPError(f"MCP error from '{self.config.name}': {msg['error']}")
@@ -159,11 +161,18 @@ class MCPManager:
 
     async def start_all(self) -> list[MCPToolSpec]:
         all_tools: list[MCPToolSpec] = []
+        errors: list[str] = []
         for cfg in self._configs:
             client = MCPStdioClient(cfg)
-            tools = await client.start()
+            try:
+                tools = await client.start()
+            except MCPError as exc:
+                errors.append(str(exc))  # one broken server must not disable the others
+                continue
             self._clients[cfg.name] = client
             all_tools.extend(tools)
+        if errors:
+            raise MCPError("; ".join(errors))
         return all_tools
 
     def format_tools_prompt(self) -> str:

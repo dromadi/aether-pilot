@@ -178,6 +178,11 @@ class AndroidInputBackend:
         if escaped:
             self._run_shell("input", "text", escaped)
 
+    def clear_text(self) -> None:
+        """Clear the focused field (`adb input` has no portable select-all shortcut)."""
+        self._run_shell("input", "keyevent", "123")  # KEYCODE_MOVE_END
+        self._run_shell("input", "keyevent", *(["67"] * 120))
+
     def set_clipboard(self, text: str) -> bool:  # noqa: ARG002
         return False
 

@@ -51,8 +51,7 @@ class AnthropicProvider(BaseProvider):
         }
         payload = {
             "model": self.model,
-            "max_tokens": 1024,
-            "temperature": 0.15,
+            "max_tokens": 4096,
             "system": system_prompt,
             "messages": [
                 {

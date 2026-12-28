@@ -92,7 +92,7 @@ aether-pilot --provider ollama --model qwen2.5vl:7b --stt local_whisper
 
 # 6. Build standalone binary locally
 pip install -e ".[packaging]"
-python packaging/build_binary.py
+python build_tools/build_binary.py
 ```
 
 ---
@@ -121,7 +121,7 @@ aether_pilot/
 ├── providers/           # Pooled & retried adapters: Gemini, Gemini Live WS, OpenAI, Anthropic, OpenRouter, Ollama
 └── ui/                  # PySide6 OnboardingWizard, ScreenOverlay, FloatingHUD, SystemTray & Tabbed Settings
 
-packaging/
+build_tools/
 ├── generate_icons.py    # Pillow orb icon generator (.png, .ico, macOS .icns)
 ├── pyinstaller_entry.py # Frozen-bundle entry point with freeze_support()
 ├── build_binary.py      # Cross-platform PyInstaller driver, Info.plist patcher & macOS DMG packer
@@ -132,7 +132,7 @@ packaging/
 
 ```bash
 pip install -e ".[dev]"
-ruff check aether_pilot tests packaging
+ruff check aether_pilot tests build_tools
 pytest -v
 ```
 

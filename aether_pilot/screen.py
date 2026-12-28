@@ -144,7 +144,8 @@ class ScreenCapture:
             raw_mon = monitors[idx]
             logical_w: Optional[int] = None
             logical_h: Optional[int] = None
-            if idx == 1:
+            # pyautogui reports the primary display, which always sits at the origin
+            if int(raw_mon["left"]) == 0 and int(raw_mon["top"]) == 0:
                 logical = self._detect_logical_primary_size()
                 if logical is not None:
                     logical_w, logical_h = logical

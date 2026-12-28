@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from aether_pilot.actions import (
     TypeAction,
     WaitAction,
 )
+from aether_pilot.android import AndroidInputBackend
 from aether_pilot.config import AetherConfig
 from aether_pilot.platform_utils import windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
@@ -54,9 +56,24 @@ _SENSITIVE_ENV_KEYS = {
 }
 
 
+# Names models commonly emit that pyautogui silently ignores
+_KEY_ALIASES = {
+    "control": "ctrl",
+    "windows": "win",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "arrowleft": "left",
+    "arrowright": "right",
+    "page_up": "pageup",
+    "page_down": "pagedown",
+    "spacebar": "space",
+}
+
+
 def normalize_key_for_platform(key: str) -> str:
     """Normalize cross-platform modifier names for pyautogui."""
     k = key.lower().strip()
+    k = _KEY_ALIASES.get(k, k)
     if sys.platform == "darwin":
         if k in ("cmd", "super", "meta", "win"):
             return "command"
@@ -75,18 +92,27 @@ def primary_modifier_key() -> str:
 
 
 def copy_text_to_clipboard(text: str) -> bool:
-    """Copy Unicode text to the OS clipboard using Qt (if active) or native OS tools."""
-    try:
-        from PySide6.QtGui import QGuiApplication
+    """Copy Unicode text to the OS clipboard using native OS tools or Qt."""
+    if os.name == "nt":
+        try:
+            import pyperclip  # Win32 clipboard API; safe from any thread
 
-        app = QGuiApplication.instance()
-        if app is not None:
-            cb = QGuiApplication.clipboard()
-            if cb is not None:
-                cb.setText(text)
+            pyperclip.copy(text)
+            return True
+        except Exception:
+            pass
+
+    # QClipboard only works on the GUI thread; the agent executes actions on workers,
+    # where setText() fails silently and the old clipboard would be pasted instead.
+    if threading.current_thread() is threading.main_thread():
+        try:
+            from PySide6.QtGui import QGuiApplication
+
+            if QGuiApplication.instance() is not None:
+                QGuiApplication.clipboard().setText(text)
                 return True
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     cmds: list[list[str]] = []
     if sys.platform == "darwin":
@@ -102,12 +128,16 @@ def copy_text_to_clipboard(text: str) -> bool:
             ]
         )
 
+    # clip.exe reads UTF-16; every other tool reads UTF-8
+    payload = text.encode("utf-16" if os.name == "nt" else "utf-8")
     for cmd in cmds:
         try:
+            # DEVNULL, not pipes: wl-copy/xclip keep a daemon that would hold a pipe open
             proc = subprocess.run(
                 cmd,
-                input=text.encode("utf-8"),
-                capture_output=True,
+                input=payload,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=3,
                 check=False,
                 **windows_no_window_kwargs(),
@@ -117,6 +147,16 @@ def copy_text_to_clipboard(text: str) -> bool:
         except (FileNotFoundError, subprocess.SubprocessError):
             continue
     return False
+
+
+def scroll_units(amount: int) -> int:
+    """Convert a pixel-like scroll amount to pyautogui's per-OS wheel units."""
+    size = abs(int(amount))
+    if sys.platform == "win32":
+        return size  # raw wheel delta (120 per notch)
+    if sys.platform == "darwin":
+        return max(1, round(size / 20))  # lines
+    return max(1, round(size / 100))  # whole wheel clicks
 
 
 class InputBackend(Protocol):
@@ -196,14 +236,19 @@ class PyAutoGUIBackend:
     def scroll(self, direction: str, amount: int, x: Optional[int], y: Optional[int]) -> None:
         if x is not None and y is not None:
             self._pg.moveTo(x, y, duration=0.08)
+        units = scroll_units(amount)
         if direction == "up":
-            self._pg.scroll(abs(amount))
+            self._pg.scroll(units)
         elif direction == "down":
-            self._pg.scroll(-abs(amount))
-        elif direction == "left":
-            self._pg.hscroll(-abs(amount))
-        elif direction == "right":
-            self._pg.hscroll(abs(amount))
+            self._pg.scroll(-units)
+        elif direction in ("left", "right"):
+            signed = units if direction == "right" else -units
+            if sys.platform == "win32":
+                # pyautogui.hscroll scrolls vertically on Windows; Shift+wheel is horizontal
+                with self._pg.hold("shift"):
+                    self._pg.scroll(-signed)
+            else:
+                self._pg.hscroll(signed)
 
 
 @dataclass
@@ -348,8 +393,11 @@ class ActionExecutor:
 
         if isinstance(action, TypeAction):
             if action.clear_before:
-                self.backend.hotkey([primary_modifier_key(), "a"])
-                self.backend.press("backspace")
+                if isinstance(self.backend, AndroidInputBackend):
+                    self.backend.clear_text()
+                else:
+                    self.backend.hotkey([primary_modifier_key(), "a"])
+                    self.backend.press("backspace")
             self.backend.write(action.text, interval=type_int)
             if action.press_enter:
                 self.backend.press("enter")
@@ -358,6 +406,10 @@ class ActionExecutor:
         if isinstance(action, ClipboardAction):
             set_cb = getattr(self.backend, "set_clipboard", copy_text_to_clipboard)
             copied = bool(set_cb(action.text)) if action.text else True
+            if action.operation == "paste" and action.text and not copied:
+                # Pasting now would insert whatever was on the clipboard before
+                self.backend.write(action.text, interval=type_int)
+                return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
             if action.operation == "paste":
                 self.backend.hotkey([primary_modifier_key(), "v"])
                 return ExecutionOutcome(copied, f"Pasted {len(action.text)} chars from clipboard")
@@ -405,6 +457,7 @@ class ActionExecutor:
                     shell=True,
                     capture_output=True,
                     text=True,
+                    errors="replace",
                     timeout=30,
                     env=sanitized_env,
                     **windows_no_window_kwargs(),

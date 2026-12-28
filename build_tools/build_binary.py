@@ -15,7 +15,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from aether_pilot import __version__  # noqa: E402
-from packaging.generate_icons import generate_icons  # noqa: E402
+from build_tools.generate_icons import generate_icons  # noqa: E402
 
 EXCLUDED_MODULES: list[str] = [
     "PySide6.QtWebEngineCore",
@@ -152,7 +152,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--onedir-linux",
         action="store_true",
-        help="Build Linux as --onedir (used by packaging/build_appimage.sh).",
+        help="Build Linux as --onedir (used by build_tools/build_appimage.sh).",
     )
     parser.add_argument(
         "--dry-run",

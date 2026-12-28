@@ -204,7 +204,7 @@ async def transcribe_audio(wav_bytes: bytes, config: AetherConfig) -> str:
 
 async def _transcribe_gemini(wav_bytes: bytes, api_key: str, language: str) -> str:
     b64 = base64.b64encode(wav_bytes).decode("ascii")
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
     payload = {
         "contents": [
             {
@@ -220,7 +220,6 @@ async def _transcribe_gemini(wav_bytes: bytes, api_key: str, language: str) -> s
                 ],
             }
         ],
-        "generationConfig": {"temperature": 0.0},
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(url, params={"key": api_key}, json=payload)

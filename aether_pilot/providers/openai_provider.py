@@ -1,4 +1,4 @@
-"""OpenAI vision provider for Aether Pilot (GPT-4o, GPT-4.1, GPT-5, etc.)."""
+"""OpenAI vision provider for Aether Pilot (GPT-6 family, etc.)."""
 
 from __future__ import annotations
 
@@ -63,7 +63,6 @@ class OpenAIProvider(BaseProvider):
         }
         payload = {
             "model": self.model,
-            "temperature": 0.15,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
