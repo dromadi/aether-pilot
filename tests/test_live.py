@@ -533,7 +533,7 @@ async def test_fast_mode_asks_for_brief_thinking_and_survives_rejection(cls, fie
 
 def test_live_schema_covers_every_action_field():
     fields = {name for model in PilotAction.__args__ for name in model.model_fields} - {"type", "arguments"}
-    assert fields <= set(gl._ACTION_FIELDS)
+    assert fields <= set(gl.ACTION_FIELDS)
     [call] = gl.parse_live_actions(
         {"actions": [{"type": "call_mcp", "server": "s", "tool": "t", "arguments_json": '{"a": 1}'}]}
     )

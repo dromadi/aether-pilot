@@ -8,8 +8,10 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QPushButton,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -25,6 +27,7 @@ from aether_pilot.config import (
     TargetMode,
     TTSBackend,
 )
+from aether_pilot.mcp_setup import SetupError, connect_chatgpt, connect_claude
 
 
 class SettingsDialog(QDialog):
@@ -33,7 +36,7 @@ class SettingsDialog(QDialog):
     def __init__(self, config: AetherConfig, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Aether Pilot — Settings")
-        self.setMinimumWidth(540)
+        self.setMinimumWidth(660)
         self._config = config.model_copy(deep=True)
 
         root = QVBoxLayout(self)
@@ -210,12 +213,46 @@ class SettingsDialog(QDialog):
 
         tabs.addTab(safe_tab, "Safety && Privacy")
 
+        # --- Tab 5: Claude & ChatGPT ---
+        apps_tab = QWidget()
+        apps_layout = QVBoxLayout(apps_tab)
+        intro = QLabel(
+            "Let the Claude or ChatGPT desktop app use this computer through Aether Pilot. It counts "
+            "toward your plan there, so no API key is needed.\n\n"
+            "Screenshots are sent to the app you connect whenever it looks at your screen. Risky "
+            "actions still wait for you to press Allow, and Stop or double-Esc always works."
+        )
+        intro.setWordWrap(True)
+        apps_layout.addWidget(intro)
+        self.connect_claude_btn = QPushButton("Connect Claude Desktop")
+        self.connect_claude_btn.clicked.connect(lambda: self._connect("Claude", connect_claude))
+        apps_layout.addWidget(self.connect_claude_btn)
+        self.connect_chatgpt_btn = QPushButton("Connect ChatGPT Desktop")
+        self.connect_chatgpt_btn.clicked.connect(lambda: self._connect("ChatGPT", connect_chatgpt))
+        apps_layout.addWidget(self.connect_chatgpt_btn)
+        self.connect_result = QLabel("")
+        self.connect_result.setWordWrap(True)
+        apps_layout.addWidget(self.connect_result)
+        apps_layout.addStretch(1)
+        tabs.addTab(apps_tab, "Claude && ChatGPT")
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+    def _connect(self, name: str, connect) -> None:
+        try:
+            connect()
+        except (SetupError, OSError) as exc:
+            self.connect_result.setText(str(exc))
+            return
+        self.connect_result.setText(
+            f"Connected. Quit {name} completely (also from the tray) and open it again. "
+            "If you move Aether Pilot to another folder, connect it again."
+        )
 
     @staticmethod
     def _secret_input(value: str) -> QLineEdit:

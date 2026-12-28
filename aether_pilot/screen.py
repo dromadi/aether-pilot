@@ -10,6 +10,8 @@ from typing import Optional
 
 from PIL import Image, ImageChops
 
+from aether_pilot.platform_utils import import_pyautogui
+
 
 @dataclass(frozen=True)
 class MonitorBounds:
@@ -134,7 +136,7 @@ class ScreenCapture:
     def _detect_logical_primary_size() -> Optional[tuple[int, int]]:
         """Query OS logical primary screen size to compensate for Retina/HiDPI scaling."""
         try:
-            import pyautogui
+            pyautogui = import_pyautogui()
 
             sz = pyautogui.size()
             if sz.width > 0 and sz.height > 0:

@@ -18,6 +18,7 @@ from aether_pilot.actions import AnnotateAction, PilotAction
 from aether_pilot.agent import AetherAgent, AgentEvent, AgentState, EventKind
 from aether_pilot.config import ActionSpeed, AetherConfig, TTSBackend
 from aether_pilot.executor import ActionExecutor
+from aether_pilot.mcp_server import McpServer, RemoteControl
 from aether_pilot.safety import DoubleEscDetector
 from aether_pilot.screen import MonitorBounds
 from aether_pilot.ui.hud import FloatingHUD
@@ -42,6 +43,8 @@ class _QtBridge(QObject):
     live_ended = Signal()
     toggle_hud = Signal()
     emergency_stop = Signal()
+    remote_activity = Signal()
+    remote_closed = Signal()
 
 
 def _create_orb_icon() -> QIcon:
@@ -66,6 +69,7 @@ class AetherDesktopApp:
         config: Optional[AetherConfig] = None,
         live_mode: bool = False,
         force_onboarding: bool = False,
+        mcp_server: Optional[McpServer] = None,
     ) -> None:
         self.config = config or AetherConfig.load()
         self.live_mode = live_mode
@@ -109,7 +113,18 @@ class AetherDesktopApp:
             on_confirm=self._request_confirmation_async,
         )
 
+        self.remote: Optional[RemoteControl] = None  # set when an MCP client gives the orders
+        if mcp_server is not None:
+            self.remote = RemoteControl(self.agent, self.bridge.remote_activity.emit)
+            self.hud.set_remote_mode()
+            self._rest_timer = QTimer()
+            self._rest_timer.setSingleShot(True)
+            self._rest_timer.setInterval(20_000)
+            self._rest_timer.timeout.connect(self._on_remote_quiet)
+
         self._connect_signals()
+        if mcp_server is not None and self.remote is not None:
+            mcp_server.attach(self.remote, self._loop, self.bridge.remote_closed.emit)
         self._setup_system_tray()
         self._start_global_hotkeys()
         self.qt_app.aboutToQuit.connect(self.shutdown)
@@ -127,7 +142,10 @@ class AetherDesktopApp:
         self.bridge.speech_ended.connect(lambda: self._finish_recording(automatic=True))
         self.bridge.live_ended.connect(lambda: self.hud.set_live_active(False))
         self.bridge.toggle_hud.connect(self._toggle_hud_visibility)
-        self.bridge.emergency_stop.connect(self._on_emergency_stop)
+        self.bridge.emergency_stop.connect(self._on_double_esc)
+        self.bridge.remote_activity.connect(self._on_remote_activity)
+        # Queued: quitting only works once the event loop runs
+        self.bridge.remote_closed.connect(self.qt_app.quit, Qt.ConnectionType.QueuedConnection)
 
         # HUD -> App
         self.hud.command_submitted.connect(self._on_command_submitted)
@@ -142,6 +160,7 @@ class AetherDesktopApp:
         self.hud.settings_clicked.connect(self._open_settings)
         self.hud.speed_changed.connect(self._on_speed_changed)
         self.hud.confirm_responded.connect(self._on_confirm_responded)
+        self.hud.allow_again_clicked.connect(self._on_allow_again)
 
     def _setup_system_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -162,13 +181,14 @@ class AetherDesktopApp:
         clear_act.triggered.connect(self.overlay.clear_annotations)
         menu.addAction(clear_act)
 
-        wizard_act = QAction("Setup Wizard...", menu)
-        wizard_act.triggered.connect(self._open_onboarding)
-        menu.addAction(wizard_act)
+        if self.remote is None:  # a second process must not overwrite the main app's settings
+            wizard_act = QAction("Setup Wizard...", menu)
+            wizard_act.triggered.connect(self._open_onboarding)
+            menu.addAction(wizard_act)
 
-        settings_act = QAction("Settings...", menu)
-        settings_act.triggered.connect(self._open_settings)
-        menu.addAction(settings_act)
+            settings_act = QAction("Settings...", menu)
+            settings_act.triggered.connect(self._open_settings)
+            menu.addAction(settings_act)
 
         stop_act = QAction("Emergency Stop (2×Esc)", menu)
         stop_act.triggered.connect(self._on_emergency_stop)
@@ -210,6 +230,8 @@ class AetherDesktopApp:
         except Exception:
             pass
 
+        if self.remote is not None:
+            return  # the shortcut belongs to the main app, which may be running too
         try:
             hotkeys = keyboard.GlobalHotKeys(
                 {self.config.toggle_hotkey: lambda: self.bridge.toggle_hud.emit()}
@@ -245,6 +267,36 @@ class AetherDesktopApp:
             self.hud.set_status(f"Error: {event.message}", event.state)
         else:
             self.hud.set_status(f"{prefix}{event.message}", event.state)
+
+        if self.remote is not None:
+            stopped = self.remote.is_stopped
+            self.hud.allow_again_btn.setVisible(stopped)
+            if stopped:
+                self.hud.set_status(f"Stopped. {self.remote.client_name} can do nothing until you allow it.")
+            elif event.state == AgentState.IDLE:
+                self.hud.hide()
+
+    # --- MCP mode ---
+
+    def _on_remote_activity(self) -> None:
+        self._rest_timer.start()
+        if not self.hud.isVisible():
+            self.hud.title_lbl.setText(f"Aether Pilot · {self.remote.client_name}")
+            self.hud.show()
+
+    def _on_remote_quiet(self) -> None:
+        if self.remote.is_busy:
+            self._rest_timer.start()
+        else:
+            self._loop.call_soon_threadsafe(self.remote.rest)
+
+    def _on_allow_again(self) -> None:
+        asyncio.run_coroutine_threadsafe(self.remote.allow_again(), self._loop)
+
+    def _on_double_esc(self) -> None:
+        if self.remote is not None and self.agent.state == AgentState.IDLE:
+            return  # nothing to stop; Esc was meant for another program
+        self._on_emergency_stop()
 
     async def _request_confirmation_async(self, action: PilotAction, reason: str) -> bool:
         fut: asyncio.Future = self._loop.create_future()
@@ -477,6 +529,8 @@ class AetherDesktopApp:
     def run(self) -> int:
         warm_up_accessibility()
         self.overlay.show()
+        if self.remote is not None:
+            return self.qt_app.exec()  # the window appears when the client does something
         self.hud.show()
         if self.force_onboarding or self.config.needs_onboarding():
             QTimer.singleShot(150, self._open_onboarding)

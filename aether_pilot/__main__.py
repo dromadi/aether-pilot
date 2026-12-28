@@ -117,6 +117,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Override Jarvis voice TTS output (off, system, openai).",
     )
     parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Serve this computer to an MCP client such as Claude Desktop or ChatGPT (started by the client).",
+    )
+    parser.add_argument(
+        "--connect",
+        choices=["claude", "chatgpt"],
+        help="Add Aether Pilot to Claude Desktop or the ChatGPT desktop app and exit.",
+    )
+    parser.add_argument(
         "--no-ocr",
         action="store_true",
         help="Disable local Screen OCR grounding.",
@@ -170,6 +180,11 @@ async def _run_cli(
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    mcp_streams = None
+    if args.mcp:
+        from aether_pilot.mcp_server import take_stdio
+
+        mcp_streams = take_stdio()  # before anything can print into the protocol
     config = AetherConfig.load()
 
     if args.provider:
@@ -203,6 +218,18 @@ def main(argv: list[str] | None = None) -> int:
         print(format_doctor_report(run_doctor_checks(config)))
         return 0
 
+    if args.connect:
+        from aether_pilot.mcp_setup import SetupError, connect_chatgpt, connect_claude
+
+        try:
+            paths = connect_claude() if args.connect == "claude" else connect_chatgpt()
+        except (SetupError, OSError) as exc:
+            print(exc)
+            return 1
+        print("Updated:", *paths, sep="\n  ")
+        print("Quit the app completely and open it again to finish.")
+        return 0
+
     if args.audit_log is not None:
         logger = AuditLogger(secrets=config.all_secrets())
         entries = logger.read_recent(limit=args.audit_log)
@@ -228,10 +255,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
+    mcp_server = None
+    if mcp_streams is not None:
+        from aether_pilot.mcp_server import McpServer
+
+        mcp_server = McpServer(*mcp_streams, config.allow_shell_tool, tuple(config.all_secrets()))
+        mcp_server.start()  # answer the client while the window still loads
+
     from aether_pilot.ui.app import AetherDesktopApp
 
     app = AetherDesktopApp(
         config=config,
+        mcp_server=mcp_server,
         live_mode=args.live,
         force_onboarding=args.onboarding,
     )

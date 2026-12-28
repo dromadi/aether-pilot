@@ -62,9 +62,24 @@ aether-pilot --onboarding
 - **Live Mode (real time, Gemini API key):** press **Live** and just talk. The model watches your screen, hears you, answers aloud and acts, and stops at once when you interrupt. Your screen and microphone are streamed to Google while it is on. With speakers, the mic is silenced while it talks; turn on "I use headphones" in Settings to interrupt it mid-sentence.
 - **Hands-Free Mic:** press **Mic**, say one command, and it is sent when you stop talking. Works with the installers, no Python needed.
 - **Fast Speed Setting:** asks the AI to think briefly and fills whole forms in one step. Quicker, but may be less accurate on hard tasks.
+- **Works From Claude and ChatGPT:** let the Claude or ChatGPT desktop app drive your computer through Aether Pilot, using your plan there instead of an API key. See [below](#use-it-from-claude-or-chatgpt).
 - **Desktop + Android ADB Pilot + MCP Bridge:** Drive desktop apps, Android phones (`--android`), and stdio **Model Context Protocol** tools.
 - **Transparent Overlay, System Tray & Live Telemetry HUD:** Click ripples, drag trajectory arrows, amber **Click Approval target crosshairs**, 1-click **Browser** launcher, and collapsible Live Activity & Latency Drawer.
 - **Hardened Security (`0600` Config & Redacted Audit Log):** Atomic owner-only permissions, child process API-key scrubbing, ADB shell sanitization, URL scheme guards (`javascript:`/`file:` blocked), Windows `CREATE_NO_WINDOW` subprocess hardening, Double-`Esc` stop, and Mouse Takeover auto-pause.
+
+---
+
+## Use It From Claude or ChatGPT
+
+Aether Pilot can be an MCP server, like the Blender one: you chat in the Claude or ChatGPT desktop app, and it sees and controls your computer through Aether Pilot. No API key is needed; it counts toward your plan there.
+
+1. In Aether Pilot open **Settings → Claude & ChatGPT** and press **Connect**. (If the setup wizard asks for an API key first, choose **Skip for Now**.) From a terminal: `aether-pilot --connect claude` or `--connect chatgpt`.
+2. Quit Claude or ChatGPT completely, also from the tray, and open it again.
+3. Ask for something, e.g. "Use Aether Pilot to open Notepad and write a shopping list".
+
+A small Aether Pilot window appears while it works. Risky actions wait there for you to press **Allow**, which the chat app cannot do for you; without an answer in 45 seconds they are not done. After **Stop** or double-`Esc` nothing runs until you press **Allow again**. Screenshots go to the chat app you connected each time it looks at the screen. Settings apply after the chat app restarts.
+
+Other MCP clients: run `aether-pilot --mcp` over stdio. If you move the downloaded program, connect it again.
 
 ---
 
@@ -133,6 +148,8 @@ aether_pilot/
 ├── tts.py               # Non-blocking Jarvis voice synthesizer with barge-in cancellation
 ├── android.py           # Hardened Android ADB screen capture & shell-safe touch/text backend
 ├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
+├── mcp_server.py        # MCP server mode: Claude / ChatGPT see and act through the same guardrails
+├── mcp_setup.py         # Adds Aether Pilot to the Claude Desktop & ChatGPT / Codex config files
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
 ├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
 ├── live.py              # Real-time Gemini Live session: streams screen + mic, speaks, acts, handles interruptions

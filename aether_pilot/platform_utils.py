@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from typing import Any
 from urllib.parse import urlparse
 
 
@@ -18,6 +19,15 @@ def windows_no_window_kwargs() -> dict[str, int]:
     if os.name == "nt":
         return {"creationflags": int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))}
     return {}
+
+
+def import_pyautogui() -> Any:
+    """Import pyautogui without its MouseInfo extra, which ends the whole program on Linux
+    where tkinter is missing."""
+    sys.modules.setdefault("mouseinfo", None)  # type: ignore[arg-type]
+    import pyautogui
+
+    return pyautogui
 
 
 def is_loopback_url(url: str) -> bool:

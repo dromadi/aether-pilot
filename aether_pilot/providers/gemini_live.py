@@ -30,7 +30,7 @@ _FATAL_CLOSE_CODES = {1007, 1008}
 
 _SPEECH_LANGUAGES = {"id": "id-ID", "en": "en-US"}
 
-_ACTION_FIELDS: dict[str, dict[str, Any]] = {
+ACTION_FIELDS: dict[str, dict[str, Any]] = {
     **{
         name: {"type": "STRING"}
         for name in (
@@ -136,7 +136,7 @@ class GeminiLiveSession:
                                 "type": "OBJECT",
                                 "properties": {
                                     "type": {"type": "STRING", "enum": types},
-                                    **_ACTION_FIELDS,
+                                    **ACTION_FIELDS,
                                 },
                                 "required": ["type"],
                             },

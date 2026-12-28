@@ -199,6 +199,11 @@ class AetherAgent:
         if not self._stop_event.is_set():
             self._interrupt_event.clear()
 
+    def clear_stop(self) -> None:
+        """The user allows work to go on after Stop."""
+        self._stop_event.clear()
+        self._interrupt_event.clear()
+
     def take_steering(self) -> list[str]:
         notes, self._steering_queue = self._steering_queue, []
         return notes
@@ -232,6 +237,12 @@ class AetherAgent:
             self._pending_question = None
             goal = f"{prev_goal}\n(You asked: {question} -- user replied: {goal})"
         return goal
+
+    async def begin_remote(self, message: str) -> None:
+        """Get ready for actions chosen by an MCP client instead of our own provider."""
+        await self._begin_run("")
+        self.audit.log("mcp_session_start", message=message)
+        self.emit(EventKind.STATE, message, state=AgentState.RUNNING)
 
     async def _close_retired(self) -> None:
         retired, self._retired = self._retired, []
