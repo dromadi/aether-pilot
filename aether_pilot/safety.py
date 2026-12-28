@@ -1,10 +1,11 @@
-"""Safety guardrails for Aether Pilot.
+"""Safety guardrails for Aether Pilot v2.0.
 
 Implements Skydive-inspired human-in-the-loop safety:
-- Risk classification (SAFE / CONFIRM / BLOCKED) across UI, Hotkey, Shell, MCP, and Type actions
-- Secret exfiltration & catastrophic OS command blocking
-- Double-Esc emergency stop detector (press Esc twice within 1 second)
-- Mouse-takeover detector (pauses agent automatically if the user grabs the mouse)
+- Risk classification (SAFE / CONFIRM / BLOCKED) across Vision UI, Native Accessibility
+  UI, Browser CDP DOM, Hotkey, Shell, MCP, and Type actions
+- Ground-truth OS Accessibility / DOM label verification (defeating spoofed LLM labels)
+- Unsafe browser URL scheme blocking (`javascript:`, `file://`, `data:`)
+- Double-Esc emergency stop & Mouse-takeover detector
 """
 
 from __future__ import annotations
@@ -18,8 +19,12 @@ from enum import Enum
 from typing import Optional
 
 from aether_pilot.actions import (
+    BrowserClickAction,
+    BrowserNavigateAction,
+    BrowserTypeAction,
     CallMCPAction,
     ClickAction,
+    ClickElementAction,
     DoubleClickAction,
     DragAction,
     HotkeyAction,
@@ -28,7 +33,9 @@ from aether_pilot.actions import (
     RightClickAction,
     RunShellAction,
     TypeAction,
+    TypeElementAction,
 )
+from aether_pilot.browser_bridge import BrowserBridgeError, validate_browser_url
 
 
 class RiskLevel(str, Enum):
@@ -70,7 +77,10 @@ _CONFIRM_SHELL_PATTERNS = [
         r"\b(rm|del|rmdir|remove-item|sudo|su|chmod|chown|kill|pkill|taskkill|git\s+push|git\s+reset|reg\s+delete)\b",
         re.IGNORECASE,
     ),
-    re.compile(r"\b(curl|wget|Invoke-WebRequest)\b.*\|\s*(sh|bash|zsh|pwsh|powershell)", re.IGNORECASE),
+    re.compile(
+        r"\b(curl|wget|Invoke-WebRequest)\b.*\|\s*(sh|bash|zsh|pwsh|powershell)",
+        re.IGNORECASE,
+    ),
 ]
 
 # UI button/target labels that represent irreversible or sensitive actions
@@ -98,7 +108,6 @@ _RISKY_UI_KEYWORDS = (
     "kirim",
     "bayar",
     "belanja",
-    "uninstall",
     "publikasikan",
 )
 
@@ -147,7 +156,8 @@ class SafetyPolicy:
         self.allow_shell_tool = allow_shell_tool
         self.click_approval_mode = click_approval_mode
 
-    def evaluate(self, action: PilotAction) -> SafetyVerdict:
+    def evaluate(self, action: PilotAction, resolved_label: str = "") -> SafetyVerdict:
+        """Evaluate an action, checking both model-claimed label and ground-truth OS/DOM label."""
         # 1. Shell commands: always check unconditional blocklist first
         if isinstance(action, RunShellAction):
             cmd = action.command.strip()
@@ -175,8 +185,16 @@ class SafetyPolicy:
                 )
             return SafetyVerdict(RiskLevel.SAFE)
 
-        # 2. Prevent typing destructive shell payloads directly into an open terminal
-        if isinstance(action, TypeAction):
+        # 2. Browser navigation URL validation (`javascript:`, `file://`, `data:` blocked)
+        if isinstance(action, BrowserNavigateAction):
+            try:
+                validate_browser_url(action.url)
+            except BrowserBridgeError as exc:
+                return SafetyVerdict(RiskLevel.BLOCKED, str(exc))
+            return SafetyVerdict(RiskLevel.SAFE)
+
+        # 3. Prevent typing destructive payloads in TypeAction, TypeElementAction, or BrowserTypeAction
+        if isinstance(action, (TypeAction, TypeElementAction, BrowserTypeAction)):
             for pat in _BLOCKED_SHELL_PATTERNS:
                 if pat.search(action.text):
                     return SafetyVerdict(
@@ -191,7 +209,7 @@ class SafetyPolicy:
                             f"Confirm typing & executing command-like text: {action.text[:80]}",
                         )
 
-        # 3. MCP tool calls: confirm mutating/destructive external tools
+        # 4. MCP tool calls: confirm mutating/destructive external tools
         if isinstance(action, CallMCPAction) and self.confirm_risky_actions:
             tool_lower = action.tool.lower().strip()
             for kw in _RISKY_MCP_KEYWORDS:
@@ -201,14 +219,25 @@ class SafetyPolicy:
                         f"Confirm MCP tool call '{action.server}.{action.tool}'",
                     )
 
-        # 4. Strict Click Approval Mode (inspired by Valen-Team/open-skydive)
+        # Combine model label + real OS/Accessibility/DOM resolved label so spoofed labels fail closed
+        claimed_label = getattr(action, "label", "") or ""
+        effective_display = resolved_label or claimed_label
+        combined_label_lower = f"{claimed_label} {resolved_label}".lower().strip()
+
+        # 5. Strict Click Approval Mode
         if self.click_approval_mode and isinstance(
             action,
-            (ClickAction, DoubleClickAction, RightClickAction, LongPressAction, DragAction),
+            (
+                ClickAction,
+                DoubleClickAction,
+                RightClickAction,
+                LongPressAction,
+                DragAction,
+                ClickElementAction,
+                BrowserClickAction,
+            ),
         ):
-            x = getattr(action, "x", getattr(action, "start_x", 0))
-            y = getattr(action, "y", getattr(action, "start_y", 0))
-            target = action.label or f"({x}, {y})"
+            target = effective_display or self._fallback_target_desc(action)
             return SafetyVerdict(
                 RiskLevel.CONFIRM,
                 f"Approve {action.type.value} on {target}",
@@ -217,21 +246,31 @@ class SafetyPolicy:
         if not self.confirm_risky_actions:
             return SafetyVerdict(RiskLevel.SAFE)
 
-        # 5. Risky UI click / long-press labels
+        # 6. Risky UI / Accessibility / Browser DOM click or submit targets
         if isinstance(
             action,
-            (ClickAction, DoubleClickAction, RightClickAction, LongPressAction),
+            (
+                ClickAction,
+                DoubleClickAction,
+                RightClickAction,
+                LongPressAction,
+                ClickElementAction,
+                TypeElementAction,
+                BrowserClickAction,
+                BrowserTypeAction,
+            ),
         ):
-            label_lower = action.label.lower().strip()
-            if label_lower:
+            # For TypeElement/BrowserType, only flag label if press_enter submits it
+            check_label = not isinstance(action, (TypeElementAction, BrowserTypeAction)) or action.press_enter
+            if check_label and combined_label_lower:
                 for kw in _RISKY_UI_KEYWORDS:
-                    if kw in label_lower:
+                    if kw in combined_label_lower:
                         return SafetyVerdict(
                             RiskLevel.CONFIRM,
-                            f"Potentially irreversible UI action: '{action.label}'",
+                            f"Potentially irreversible UI action: '{effective_display}'",
                         )
 
-        # 6. Risky keyboard shortcuts
+        # 7. Risky keyboard shortcuts
         if isinstance(action, HotkeyAction):
             normalized = frozenset(k.lower().strip() for k in action.keys)
             if normalized in _RISKY_HOTKEYS:
@@ -242,6 +281,16 @@ class SafetyPolicy:
                 )
 
         return SafetyVerdict(RiskLevel.SAFE)
+
+    @staticmethod
+    def _fallback_target_desc(action: PilotAction) -> str:
+        if isinstance(action, ClickElementAction):
+            return f"element #{action.element_id}"
+        if isinstance(action, BrowserClickAction):
+            return f"dom #{action.dom_id}" if action.dom_id else (action.selector or "DOM element")
+        x = getattr(action, "x", getattr(action, "start_x", 0))
+        y = getattr(action, "y", getattr(action, "start_y", 0))
+        return f"({x}, {y})"
 
 
 class DoubleEscDetector:

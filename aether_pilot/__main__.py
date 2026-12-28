@@ -1,4 +1,4 @@
-"""CLI and desktop entry point for Aether Pilot v1.0."""
+"""CLI and desktop entry point for Aether Pilot v2.0."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import sys
 from aether_pilot import __app_name__, __version__
 from aether_pilot.agent import AetherAgent, AgentEvent
 from aether_pilot.audit_log import AuditLogger
+from aether_pilot.browser_bridge import BrowserCDPBridge
 from aether_pilot.config import (
     DEFAULT_MODELS,
     ActionSpeed,
@@ -25,7 +26,7 @@ from aether_pilot.doctor import format_doctor_report, run_doctor_checks
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aether-pilot",
-        description="Aether Pilot — Open-source real-time voice & vision desktop/Android computer-use agent.",
+        description="Aether Pilot v2.0 — Real-time voice, vision, Native Accessibility & Browser CDP agent.",
     )
     parser.add_argument("--version", action="version", version=f"{__app_name__} {__version__}")
     parser.add_argument(
@@ -40,6 +41,28 @@ def _build_parser() -> argparse.ArgumentParser:
         const=20,
         metavar="N",
         help="Print the last N security audit trail entries (default 20) and exit.",
+    )
+    parser.add_argument(
+        "--launch-browser",
+        nargs="?",
+        const="https://www.google.com",
+        metavar="URL",
+        help="Launch or connect a CDP-enabled Chrome/Edge/Brave window before running.",
+    )
+    parser.add_argument(
+        "--cdp-port",
+        type=int,
+        help="Override Browser CDP remote debugging port (default 9222).",
+    )
+    parser.add_argument(
+        "--no-ax",
+        action="store_true",
+        help="Disable Native OS / Android UI Accessibility Tree grounding.",
+    )
+    parser.add_argument(
+        "--no-cdp",
+        action="store_true",
+        help="Disable Chromium Browser CDP Bridge.",
     )
     parser.add_argument(
         "--cli",
@@ -109,7 +132,12 @@ async def _prompt_cli_confirm(reason: str) -> bool:
         return False
 
 
-async def _run_cli(goal: str, config: AetherConfig, live_mode: bool = False) -> int:
+async def _run_cli(
+    goal: str,
+    config: AetherConfig,
+    live_mode: bool = False,
+    launch_browser_url: str | None = None,
+) -> int:
     def on_event(event: AgentEvent) -> None:
         lat = event.metadata.get("latency_ms")
         lat_tag = f" {lat}ms" if lat else ""
@@ -121,6 +149,9 @@ async def _run_cli(goal: str, config: AetherConfig, live_mode: bool = False) -> 
 
     agent = AetherAgent(config=config, on_event=on_event, on_confirm=on_confirm)
     try:
+        if launch_browser_url:
+            await agent.browser_bridge.launch_browser(start_url=launch_browser_url)
+            print(f"[browser] Connected CDP Browser on port {config.cdp_port}", flush=True)
         if live_mode:
             summary = await agent.run_live(goal)
         else:
@@ -155,6 +186,12 @@ def main(argv: list[str] | None = None) -> int:
         config.tts_backend = TTSBackend(args.tts)
     if args.no_ocr:
         config.enable_ocr_context = False
+    if args.no_ax:
+        config.enable_accessibility_tree = False
+    if args.no_cdp:
+        config.enable_browser_bridge = False
+    if args.cdp_port:
+        config.cdp_port = args.cdp_port
 
     if args.doctor:
         print(format_doctor_report(run_doctor_checks(config)))
@@ -170,8 +207,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(item, ensure_ascii=False))
         return 0
 
+    if args.launch_browser and not args.cli:
+        bridge = BrowserCDPBridge(host=config.cdp_host, port=config.cdp_port)
+        asyncio.run(bridge.launch_browser(start_url=args.launch_browser))
+        print(f"Connected CDP Browser on {config.cdp_host}:{config.cdp_port}")
+
     if args.cli:
-        return asyncio.run(_run_cli(args.cli, config, live_mode=args.live))
+        return asyncio.run(
+            _run_cli(
+                args.cli,
+                config,
+                live_mode=args.live,
+                launch_browser_url=args.launch_browser,
+            )
+        )
 
     from aether_pilot.ui.app import AetherDesktopApp
 

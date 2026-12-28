@@ -143,6 +143,23 @@ class SettingsDialog(QDialog):
         self.max_steps_spin.setValue(self._config.max_steps_per_task)
         dev_form.addRow("Max Steps per Task:", self.max_steps_spin)
 
+        self.cdp_port_spin = QSpinBox()
+        self.cdp_port_spin.setRange(1024, 65535)
+        self.cdp_port_spin.setValue(self._config.cdp_port)
+        dev_form.addRow("Browser CDP Port:", self.cdp_port_spin)
+
+        self.enable_ax = QCheckBox(
+            "Enable Native UI Accessibility Tree (Windows UIA / macOS AX / Linux AT-SPI / Android)"
+        )
+        self.enable_ax.setChecked(self._config.enable_accessibility_tree)
+        dev_form.addRow(self.enable_ax)
+
+        self.enable_cdp = QCheckBox(
+            "Enable Browser CDP Bridge (100% exact DOM click & type without mouse hijack)"
+        )
+        self.enable_cdp.setChecked(self._config.enable_browser_bridge)
+        dev_form.addRow(self.enable_cdp)
+
         self.allow_shell = QCheckBox(
             "Enable hybrid shell tool (sanitized env, asks confirmation)"
         )
@@ -227,6 +244,9 @@ class SettingsDialog(QDialog):
         self._config.voice_language = self.voice_lang.text().strip() or "id"
         self._config.monitor_index = self.monitor_spin.value()
         self._config.max_steps_per_task = self.max_steps_spin.value()
+        self._config.cdp_port = self.cdp_port_spin.value()
+        self._config.enable_accessibility_tree = self.enable_ax.isChecked()
+        self._config.enable_browser_bridge = self.enable_cdp.isChecked()
         self._config.enable_ocr_context = self.enable_ocr.isChecked()
         self._config.show_overlay_annotations = self.show_annotations.isChecked()
         self._config.gemini_api_key = self.gemini_key.text().strip()

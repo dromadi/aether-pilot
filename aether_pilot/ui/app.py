@@ -117,6 +117,7 @@ class AetherDesktopApp:
         self.hud.command_submitted.connect(self._on_command_submitted)
         self.hud.mic_toggled.connect(self._on_mic_toggled)
         self.hud.tts_toggled.connect(self._on_tts_toggled)
+        self.hud.browser_clicked.connect(self._on_launch_browser_clicked)
         self.hud.new_session_clicked.connect(self._on_new_session)
         self.hud.stop_clicked.connect(self._on_emergency_stop)
         self.hud.pause_toggled.connect(self._on_pause_toggled)
@@ -135,6 +136,10 @@ class AetherDesktopApp:
         toggle_act = QAction("Show / Hide HUD", menu)
         toggle_act.triggered.connect(self._toggle_hud_visibility)
         menu.addAction(toggle_act)
+
+        browser_act = QAction("Launch CDP Browser", menu)
+        browser_act.triggered.connect(self._on_launch_browser_clicked)
+        menu.addAction(browser_act)
 
         clear_act = QAction("Clear Screen Marks", menu)
         clear_act.triggered.connect(self.overlay.clear_annotations)
@@ -290,6 +295,25 @@ class AetherDesktopApp:
         self.config.save()
         self.agent.speaker.reload_config(self.config)
         self.hud.sync_from_config(self.config)
+
+    def _on_launch_browser_clicked(self) -> None:
+        self.hud.set_status(f"Launching / connecting CDP Browser on port {self.config.cdp_port}...")
+        asyncio.run_coroutine_threadsafe(self._launch_browser_async(), self._loop)
+
+    async def _launch_browser_async(self) -> None:
+        try:
+            await self.agent.browser_bridge.launch_browser(start_url="https://www.google.com")
+            self.bridge.agent_event.emit(
+                AgentEvent(
+                    kind=EventKind.STATE,
+                    message=f"CDP Browser connected on port {self.config.cdp_port} (100% exact DOM control ready).",
+                    state=self.agent.state,
+                )
+            )
+        except Exception as exc:
+            self.bridge.agent_event.emit(
+                AgentEvent(kind=EventKind.ERROR, message=str(exc), state=self.agent.state)
+            )
 
     def _on_new_session(self) -> None:
         self.agent.clear_memory()

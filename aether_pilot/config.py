@@ -125,13 +125,17 @@ class AetherConfig(BaseModel):
     max_retries: int = Field(default=2, ge=0, le=5)
     request_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
 
-    # Target device, OCR & capture settings
+    # Target device, Accessibility, Browser CDP, OCR & capture settings
     target_mode: TargetMode = TargetMode.DESKTOP
     android_serial: str = ""
     action_speed: ActionSpeed = ActionSpeed.BALANCED
     monitor_index: int = Field(default=1, ge=1)
     capture_max_width: int = Field(default=1280, ge=320, le=3840)
     capture_jpeg_quality: int = Field(default=75, ge=30, le=95)
+    enable_accessibility_tree: bool = True
+    enable_browser_bridge: bool = True
+    cdp_host: str = "127.0.0.1"
+    cdp_port: int = Field(default=9222, ge=1024, le=65535)
     enable_ocr_context: bool = True
     max_steps_per_task: int = Field(default=40, ge=1, le=200)
     step_delay_seconds: float = Field(default=0.35, ge=0.05, le=5.0)
@@ -243,6 +247,7 @@ class AetherConfig(BaseModel):
             "AETHER_TARGET_MODE": "target_mode",
             "AETHER_STT_BACKEND": "stt_backend",
             "AETHER_TTS_BACKEND": "tts_backend",
+            "AETHER_CDP_PORT": "cdp_port",
         }
         for env_key, field_name in env_map.items():
             val = os.getenv(env_key)

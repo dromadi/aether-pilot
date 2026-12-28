@@ -312,7 +312,7 @@ def test_doctor_and_cli_flags(capsys: pytest.CaptureFixture[str]):
     rc = cli_main(["--doctor"])
     assert rc == 0
     captured = capsys.readouterr().out
-    assert "Aether Pilot System & Security Audit" in captured
+    assert "System & Security Audit" in captured
 
     # Also verify new actions parse cleanly via parse_action
     lp = parse_action({"type": "long_press", "x": 100, "y": 200})

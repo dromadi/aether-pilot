@@ -1,4 +1,4 @@
-"""System & security self-audit (`aether-pilot --doctor`) for Aether Pilot."""
+"""System & security self-audit (`aether-pilot --doctor`) for Aether Pilot v2.0."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from aether_pilot.accessibility import detect_desktop_accessibility_backend
 from aether_pilot.audit_log import default_audit_log_path
+from aether_pilot.browser_bridge import find_chromium_binary
 from aether_pilot.config import AetherConfig, ProviderName, default_config_path
 from aether_pilot.ocr import is_ocr_available
 from aether_pilot.tts import is_system_tts_available
@@ -38,7 +40,7 @@ def _check_file_permissions(path: Path) -> CheckResult:
 
 
 def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
-    """Audit environment dependencies, security file permissions, and AI readiness."""
+    """Audit environment dependencies, security file permissions, and v2.0 precision engines."""
     checks: list[CheckResult] = []
 
     # 1. Python runtime
@@ -75,7 +77,30 @@ def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
             )
         )
 
-    # 4. Screen capture & PySide6 availability
+    # 4. Native UI Accessibility Tree & Browser CDP Bridge (v2.0 Precision Layer)
+    ax_backend = detect_desktop_accessibility_backend()
+    checks.append(
+        CheckResult(
+            "Native Accessibility",
+            "OK" if ax_backend != "unavailable" else "INFO",
+            f"Backend: {ax_backend} (enabled={config.enable_accessibility_tree})",
+        )
+    )
+
+    browser_bin = find_chromium_binary()
+    checks.append(
+        CheckResult(
+            "Browser CDP Bridge",
+            "OK" if browser_bin else "INFO",
+            (
+                f"{browser_bin} (CDP {config.cdp_host}:{config.cdp_port})"
+                if browser_bin
+                else f"No local Chrome/Edge/Brave binary detected (CDP {config.cdp_host}:{config.cdp_port})"
+            ),
+        )
+    )
+
+    # 5. Screen capture & PySide6 availability
     for pkg in ("mss", "PIL", "PySide6", "pynput"):
         try:
             __import__(pkg)
@@ -83,11 +108,13 @@ def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
         except Exception as exc:
             checks.append(CheckResult(f"Package: {pkg}", "WARN", f"Unavailable ({exc})"))
 
-    # 5. Voice STT & Jarvis TTS
+    # 6. Voice STT & Jarvis TTS
     try:
         import faster_whisper  # noqa: F401
 
-        checks.append(CheckResult("Local Whisper STT", "OK", "faster-whisper installed (offline STT ready)"))
+        checks.append(
+            CheckResult("Local Whisper STT", "OK", "faster-whisper installed (offline STT ready)")
+        )
     except ImportError:
         checks.append(
             CheckResult(
@@ -106,30 +133,36 @@ def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
         )
     )
 
-    # 6. Local OCR grounding
+    # 7. Local OCR grounding
     ocr_ok = is_ocr_available()
     checks.append(
         CheckResult(
             "Local Screen OCR",
             "OK" if ocr_ok else "INFO",
-            "Available (RapidOCR / Tesseract)" if ocr_ok else "Optional (install `tesseract-ocr` for OCR grounding)",
+            "Available (RapidOCR / Tesseract)"
+            if ocr_ok
+            else "Optional (install `tesseract-ocr` for OCR grounding)",
         )
     )
 
-    # 7. Android ADB
+    # 8. Android ADB
     adb_bin = shutil.which("adb")
     checks.append(
         CheckResult(
             "Android ADB",
             "OK" if adb_bin else "INFO",
-            f"Found at {adb_bin}" if adb_bin else "Optional (install Android Platform Tools for --android)",
+            f"Found at {adb_bin} (uiautomator XML supported)"
+            if adb_bin
+            else "Optional (install Android Platform Tools for --android)",
         )
     )
 
-    # 8. Safety posture summary
+    # 9. Safety posture summary
     safety_flags = (
         f"confirm_risky={config.confirm_risky_actions}, "
         f"click_approval={config.click_approval_mode}, "
+        f"ax_tree={config.enable_accessibility_tree}, "
+        f"browser_cdp={config.enable_browser_bridge}, "
         f"shell_tool={config.allow_shell_tool}, "
         f"audit_log={config.enable_audit_log}"
     )
@@ -140,7 +173,7 @@ def run_doctor_checks(config: AetherConfig) -> list[CheckResult]:
 
 def format_doctor_report(checks: list[CheckResult]) -> str:
     icons = {"OK": "[OK]  ", "WARN": "[WARN]", "INFO": "[INFO]"}
-    lines = ["=== Aether Pilot System & Security Audit ==="]
+    lines = ["=== Aether Pilot v2.0 System & Security Audit ==="]
     for item in checks:
         tag = icons.get(item.status, "[INFO]")
         lines.append(f"{tag} {item.name:<22} {item.detail}")

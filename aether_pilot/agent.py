@@ -1,14 +1,16 @@
-"""Core real-time computer-use agent loop for Aether Pilot.
+"""Core real-time computer-use agent loop for Aether Pilot v2.0.
 
 Features:
-- Continuous observe -> OCR ground -> plan -> safety-check -> audit -> act loop
+- Hybrid 3-layer precision grounding:
+  1. Chromium CDP Live DOM Bridge (`browser_*` actions — zero mouse hijack, 100% exact)
+  2. Native OS / Android Accessibility Tree (`click_element`, `type_element` — 100% exact)
+  3. Local Screen OCR + Normalized `0..1000` Vision coordinates
+- Ground-truth OS/DOM label verification in SafetyPolicy (blocks spoofed prompt-injected labels)
 - Full-duplex Gemini Live WebSocket session execution (`run_live`)
 - Desktop (Windows/macOS/Linux) AND Android ADB pilot modes
 - External MCP (Model Context Protocol) tool calling with clean teardown
 - Jarvis TTS spoken replies with instant barge-in cancellation
-- Perceptual dHash stuck-screen detection
-- Human-in-the-loop confirmation & strict Click Approval with overlay target preview
-- Automatic pause on mouse takeover & instant stop on double-Esc
+- Perceptual dHash stuck-screen detection & 0600 JSONL audit trail
 """
 
 from __future__ import annotations
@@ -20,21 +22,37 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+from aether_pilot.accessibility import (
+    UIElementSnapshot,
+    capture_accessibility_snapshot,
+)
 from aether_pilot.actions import (
     AgentPlan,
     AnnotateAction,
+    BrowserClickAction,
+    BrowserNavigateAction,
+    BrowserReadAction,
+    BrowserTypeAction,
     CallMCPAction,
     ClearAnnotationsAction,
     ClickAction,
+    ClickElementAction,
     DoubleClickAction,
     DragAction,
     LongPressAction,
     PilotAction,
     RightClickAction,
+    TypeAction,
+    TypeElementAction,
     WaitAction,
 )
 from aether_pilot.android import AndroidInputBackend, AndroidScreenCapture
 from aether_pilot.audit_log import AuditLogger, redact_secrets
+from aether_pilot.browser_bridge import (
+    BrowserBridgeError,
+    BrowserCDPBridge,
+    DOMSnapshot,
+)
 from aether_pilot.config import AetherConfig, ProviderName, TargetMode
 from aether_pilot.executor import ActionExecutor, UserTakeoverError
 from aether_pilot.mcp_client import MCPError, MCPManager
@@ -89,7 +107,7 @@ ConfirmCallback = Callable[[PilotAction, str], Awaitable[bool]]
 
 
 class AetherAgent:
-    """Orchestrates screen vision, OCR, multi-provider AI, MCP, TTS, audit, and execution."""
+    """Orchestrates screen vision, Accessibility Tree, Browser CDP, OCR, AI, MCP, TTS, and safety."""
 
     def __init__(
         self,
@@ -98,6 +116,7 @@ class AetherAgent:
         screen: Optional[ScreenCapture] = None,
         executor: Optional[ActionExecutor] = None,
         mcp_manager: Optional[MCPManager] = None,
+        browser_bridge: Optional[BrowserCDPBridge] = None,
         audit_logger: Optional[AuditLogger] = None,
         speaker: Optional[JarvisSpeaker] = None,
         on_event: Optional[EventCallback] = None,
@@ -108,6 +127,10 @@ class AetherAgent:
         self.screen = screen or self._build_screen(config)
         self.executor = executor or self._build_executor(config)
         self.mcp_manager = mcp_manager or MCPManager(config.mcp_servers)
+        self.browser_bridge = browser_bridge or BrowserCDPBridge(
+            host=config.cdp_host,
+            port=config.cdp_port,
+        )
         self.audit = audit_logger or AuditLogger(
             enabled=config.enable_audit_log,
             secrets=config.all_secrets(),
@@ -156,6 +179,7 @@ class AetherAgent:
         prev_target = self.config.target_mode
         prev_serial = self.config.android_serial
         prev_mcp = self.config.mcp_servers
+        prev_cdp = (self.config.cdp_host, self.config.cdp_port)
 
         self.config = config
         if self._provider is not None:
@@ -172,8 +196,10 @@ class AetherAgent:
             if prev_target != TargetMode.ANDROID or prev_serial != config.android_serial:
                 self.executor.set_backend(AndroidInputBackend(serial=config.android_serial))
         elif prev_target == TargetMode.ANDROID:
-            # Restore lazy desktop PyAutoGUIBackend when switching back from Android
             self.executor.set_backend(None)
+
+        if (config.cdp_host, config.cdp_port) != prev_cdp:
+            self.browser_bridge = BrowserCDPBridge(host=config.cdp_host, port=config.cdp_port)
 
         self.executor.takeover.threshold_px = config.mouse_takeover_threshold_px
         self.safety = SafetyPolicy(
@@ -196,8 +222,9 @@ class AetherAgent:
         return self._provider
 
     async def close(self) -> None:
-        """Cleanly release HTTP clients, TTS child process, and stdio MCP servers."""
+        """Cleanly release HTTP clients, TTS child process, Browser handle, and stdio MCP servers."""
         self.speaker.stop()
+        self.browser_bridge.close()
         if self._provider is not None:
             await self._provider.aclose()
         await self.mcp_manager.close_all()
@@ -229,7 +256,7 @@ class AetherAgent:
         """Inject a live mid-task redirection from voice or text."""
         text = instruction.strip()
         if text:
-            self.speaker.stop()  # Barge-in: interrupt ongoing speech immediately
+            self.speaker.stop()
             self._steering_queue.append(text)
             self.audit.log("user_steer", instruction=text)
             self._emit(EventKind.SPOKEN, f"Redirected: {text}")
@@ -274,10 +301,69 @@ class AetherAgent:
         elements = await asyncio.to_thread(extract_screen_ocr, frame.jpeg_bytes)
         return format_ocr_elements_for_prompt(elements)
 
+    async def _collect_semantic_grounding(
+        self,
+        frame: ScreenFrame,
+    ) -> tuple[UIElementSnapshot, DOMSnapshot, str]:
+        """Gather Native Accessibility Tree, Live Browser CDP DOM, and Local OCR concurrently."""
+        async def _get_ax() -> UIElementSnapshot:
+            if not self.config.enable_accessibility_tree:
+                return UIElementSnapshot()
+            return await asyncio.to_thread(
+                capture_accessibility_snapshot,
+                frame.monitor,
+                is_android=(self.config.target_mode == TargetMode.ANDROID),
+                android_serial=self.config.android_serial,
+            )
+
+        async def _get_dom() -> DOMSnapshot:
+            if (
+                not self.config.enable_browser_bridge
+                or self.config.target_mode != TargetMode.DESKTOP
+            ):
+                return DOMSnapshot()
+            return await self.browser_bridge.capture_dom_snapshot()
+
+        ui_snap, dom_snap, ocr_str = await asyncio.gather(
+            _get_ax(),
+            _get_dom(),
+            self._extract_ocr_prompt(frame),
+        )
+
+        sections = [
+            s
+            for s in (
+                dom_snap.format_for_prompt(),
+                ui_snap.format_for_prompt(),
+                ocr_str,
+            )
+            if s
+        ]
+        return ui_snap, dom_snap, "\n\n".join(sections)
+
+    @staticmethod
+    def _resolve_ground_truth_label(
+        action: PilotAction,
+        ui_snap: UIElementSnapshot,
+        dom_snap: DOMSnapshot,
+    ) -> str:
+        """Look up the real OS Accessibility or Browser DOM label to defeat spoofed labels."""
+        if isinstance(action, (ClickElementAction, TypeElementAction)):
+            ui_el = ui_snap.get(action.element_id)
+            if ui_el is not None:
+                return ui_el.name
+        elif isinstance(action, (BrowserClickAction, BrowserTypeAction)) and action.dom_id is not None:
+            dom_el = dom_snap.get(action.dom_id)
+            if dom_el is not None:
+                return f"{dom_el.label} {dom_el.href}".strip()
+        return ""
+
     async def _execute_plan(
         self,
         plan: AgentPlan,
         frame: ScreenFrame,
+        ui_snap: UIElementSnapshot,
+        dom_snap: DOMSnapshot,
         step: int,
         latency_ms: int,
     ) -> tuple[Optional[str], bool]:
@@ -301,11 +387,25 @@ class AetherAgent:
             if self._stop_event.is_set():
                 break
 
-            verdict = self.safety.evaluate(action)
+            # Pre-validate element existence on semantic Accessibility actions
+            if isinstance(action, (ClickElementAction, TypeElementAction)):
+                if ui_snap.get(action.element_id) is None:
+                    msg = (
+                        f"Accessibility element #{action.element_id} not found; "
+                        "check updated tree or use coordinates."
+                    )
+                    last_observation = msg
+                    step_summaries.append(msg)
+                    self._emit(EventKind.ERROR, msg, step=step)
+                    continue
+
+            resolved_label = self._resolve_ground_truth_label(action, ui_snap, dom_snap)
+            verdict = self.safety.evaluate(action, resolved_label=resolved_label)
             self.audit.log(
                 "action_evaluated",
                 step=step,
                 action_type=action.type.value,
+                resolved_label=resolved_label,
                 verdict=verdict.level.value,
                 reason=verdict.reason,
             )
@@ -328,6 +428,15 @@ class AetherAgent:
                         "preview_y": py,
                         "preview_label": action.label,
                     }
+                elif isinstance(action, (ClickElementAction, TypeElementAction)):
+                    ui_el = ui_snap.get(action.element_id)
+                    if ui_el is not None:
+                        px, py = frame.monitor.norm_to_pixel(ui_el.x, ui_el.y)
+                        preview_meta = {
+                            "preview_x": px,
+                            "preview_y": py,
+                            "preview_label": ui_el.name,
+                        }
                 elif isinstance(action, DragAction):
                     px, py = frame.monitor.norm_to_pixel(action.start_x, action.start_y)
                     preview_meta = {
@@ -360,7 +469,109 @@ class AetherAgent:
                     step_summaries.append(last_observation)
                     continue
 
-            # Async MCP tool invocation
+            # --- A. Direct Browser CDP DOM Execution ---
+            if isinstance(
+                action,
+                (
+                    BrowserNavigateAction,
+                    BrowserClickAction,
+                    BrowserTypeAction,
+                    BrowserReadAction,
+                ),
+            ):
+                try:
+                    if isinstance(action, BrowserNavigateAction):
+                        msg = await self.browser_bridge.navigate(
+                            action.url, launch_if_needed=action.launch_if_needed
+                        )
+                        performed_ui_mutation = True
+                    elif isinstance(action, BrowserClickAction):
+                        msg = await self.browser_bridge.click_dom(
+                            dom_id=action.dom_id, selector=action.selector
+                        )
+                        performed_ui_mutation = True
+                    elif isinstance(action, BrowserTypeAction):
+                        msg = await self.browser_bridge.type_dom(
+                            text=action.text,
+                            dom_id=action.dom_id,
+                            selector=action.selector,
+                            clear_before=action.clear_before,
+                            press_enter=action.press_enter,
+                        )
+                        performed_ui_mutation = True
+                    else:
+                        page_text = await self.browser_bridge.read_page_text(action.max_chars)
+                        last_observation = page_text[:1500]
+                        msg = f"Read {len(page_text)} chars from active browser tab"
+
+                    step_summaries.append(msg)
+                    self.audit.log("browser_action_executed", step=step, action_type=action.type.value, message=msg)
+                    self._emit(EventKind.ACTION, msg, step=step)
+                except BrowserBridgeError as exc:
+                    last_observation = f"Browser CDP error: {exc}"
+                    step_summaries.append(last_observation)
+                    self._emit(EventKind.ERROR, str(exc), step=step)
+                continue
+
+            # --- B. Native OS / Android Accessibility Element Execution ---
+            if isinstance(action, ClickElementAction):
+                ui_el = ui_snap.get(action.element_id)
+                assert ui_el is not None
+                lbl = f"#{ui_el.elem_id} {ui_el.name}"
+                if action.button == "right":
+                    concrete: PilotAction = RightClickAction(x=ui_el.x, y=ui_el.y, label=lbl)
+                elif action.button == "double":
+                    concrete = DoubleClickAction(x=ui_el.x, y=ui_el.y, label=lbl)
+                else:
+                    concrete = ClickAction(x=ui_el.x, y=ui_el.y, label=lbl)
+
+                try:
+                    outcome = await asyncio.to_thread(
+                        self.executor.execute, concrete, frame.monitor
+                    )
+                except UserTakeoverError as exc:
+                    self.pause(str(exc))
+                    await self._resume_event.wait()
+                    break
+
+                performed_ui_mutation = True
+                step_summaries.append(outcome.message)
+                self.audit.log("ax_click_executed", step=step, element_id=ui_el.elem_id, label=ui_el.name)
+                self._emit(EventKind.ACTION, outcome.message, step=step)
+                continue
+
+            if isinstance(action, TypeElementAction):
+                ui_el = ui_snap.get(action.element_id)
+                assert ui_el is not None
+                lbl = f"#{ui_el.elem_id} {ui_el.name}"
+                try:
+                    await asyncio.to_thread(
+                        self.executor.execute,
+                        ClickAction(x=ui_el.x, y=ui_el.y, label=lbl),
+                        frame.monitor,
+                    )
+                    outcome = await asyncio.to_thread(
+                        self.executor.execute,
+                        TypeAction(
+                            text=action.text,
+                            press_enter=action.press_enter,
+                            clear_before=action.clear_before,
+                        ),
+                        frame.monitor,
+                    )
+                except UserTakeoverError as exc:
+                    self.pause(str(exc))
+                    await self._resume_event.wait()
+                    break
+
+                performed_ui_mutation = True
+                msg = f"Typed {len(action.text)} chars into element #{ui_el.elem_id} ({ui_el.name})"
+                step_summaries.append(msg)
+                self.audit.log("ax_type_executed", step=step, element_id=ui_el.elem_id, label=ui_el.name)
+                self._emit(EventKind.ACTION, msg, step=step)
+                continue
+
+            # --- C. Async MCP Tool Execution ---
             if isinstance(action, CallMCPAction):
                 try:
                     mcp_out = await self.mcp_manager.call(
@@ -377,6 +588,7 @@ class AetherAgent:
                     self._emit(EventKind.ERROR, str(exc), step=step)
                 continue
 
+            # --- D. Universal Vision / OS Input Execution ---
             try:
                 outcome = await asyncio.to_thread(
                     self.executor.execute, action, frame.monitor
@@ -426,7 +638,7 @@ class AetherAgent:
         return None, performed_ui_mutation
 
     async def run(self, goal: str) -> str:
-        """Run the observe-plan-act loop until done, stopped, or max steps reached."""
+        """Run the observe-ground-plan-act loop until done, stopped, or max steps reached."""
         self._stop_event.clear()
         self._resume_event.set()
         self.executor.reset_takeover()
@@ -436,6 +648,8 @@ class AetherAgent:
             provider=self.config.provider.value,
             model=self.config.model,
             target_mode=self.config.target_mode.value,
+            ax_enabled=self.config.enable_accessibility_tree,
+            cdp_enabled=self.config.enable_browser_bridge,
         )
         self._emit(EventKind.STATE, f"Working on: {goal}", state=AgentState.RUNNING)
 
@@ -451,9 +665,9 @@ class AetherAgent:
                 if self._stop_event.is_set():
                     break
 
-                # 1. Observe current screen + optional local OCR anchors
+                # 1. Observe screen + gather Accessibility Tree, Browser CDP DOM, & Local OCR
                 frame = await asyncio.to_thread(self.screen.capture)
-                ocr_context = await self._extract_ocr_prompt(frame)
+                ui_snap, dom_snap, grounding_context = await self._collect_semantic_grounding(frame)
                 screen_unchanged = prev_mutated and (not frame.changed_from_previous)
 
                 steering = list(self._steering_queue)
@@ -469,14 +683,14 @@ class AetherAgent:
                     custom_instructions=self.config.custom_instructions,
                     allow_shell=self.config.allow_shell_tool,
                     mcp_tools_doc=mcp_tools_doc,
-                    ocr_context=ocr_context,
+                    ocr_context=grounding_context,
                     screen_unchanged=screen_unchanged,
                 )
                 latency_ms = round((time.monotonic() - t0) * 1000)
 
-                # 3. Validate safety, log audit, and execute
+                # 3. Validate safety (with ground-truth OS/DOM labels), log audit, and execute
                 terminal_result, prev_mutated = await self._execute_plan(
-                    plan, frame, step, latency_ms
+                    plan, frame, ui_snap, dom_snap, step, latency_ms
                 )
                 if terminal_result is not None:
                     final_summary = terminal_result
@@ -504,7 +718,7 @@ class AetherAgent:
         return final_summary
 
     async def run_live(self, goal: str, live_model: str = "gemini-2.0-flash-live-001") -> str:
-        """Run a full-duplex Gemini Live WebSocket computer-use session."""
+        """Run a full-duplex Gemini Live WebSocket computer-use session with semantic grounding."""
         self._stop_event.clear()
         self._resume_event.set()
         self.executor.reset_takeover()
@@ -535,7 +749,7 @@ class AetherAgent:
                     break
 
                 frame = await asyncio.to_thread(self.screen.capture)
-                ocr_context = await self._extract_ocr_prompt(frame)
+                ui_snap, dom_snap, grounding_context = await self._collect_semantic_grounding(frame)
                 screen_unchanged = prev_mutated and (not frame.changed_from_previous)
 
                 steering = list(self._steering_queue)
@@ -547,7 +761,7 @@ class AetherAgent:
                     steering_notes=steering,
                     monitor_width=frame.monitor.width,
                     monitor_height=frame.monitor.height,
-                    ocr_context=ocr_context,
+                    ocr_context=grounding_context,
                     screen_unchanged=screen_unchanged,
                 )
 
@@ -561,7 +775,7 @@ class AetherAgent:
                     break
 
                 terminal_result, prev_mutated = await self._execute_plan(
-                    plan, frame, step, latency_ms
+                    plan, frame, ui_snap, dom_snap, step, latency_ms
                 )
                 if terminal_result is not None:
                     final_summary = terminal_result

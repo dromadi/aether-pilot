@@ -1,8 +1,9 @@
-"""Typed action schema for Aether Pilot's computer-use & overlay engine.
+"""Typed action schema for Aether Pilot v2.0 computer-use, accessibility, & browser engine.
 
-All screen coordinates emitted by AI models use a normalized 0..1000 grid
-(where (0, 0) is top-left and (1000, 1000) is bottom-right of the active monitor).
-This makes every vision model resolution-independent across Retina/4K/1080p displays.
+Supports three complementary precision layers:
+1. Native UI Accessibility Actions (`click_element`, `type_element` by `element_id`)
+2. Direct Browser CDP DOM Actions (`browser_navigate`, `browser_click`, `browser_type`, `browser_read`)
+3. Normalized `0..1000` Vision Screen Actions (`click`, `drag`, `type`, `hotkey`, `annotate`, etc.)
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ class ActionType(str, Enum):
     DOUBLE_CLICK = "double_click"
     RIGHT_CLICK = "right_click"
     LONG_PRESS = "long_press"
+    CLICK_ELEMENT = "click_element"
+    TYPE_ELEMENT = "type_element"
     MOVE = "move"
     DRAG = "drag"
     TYPE = "type"
@@ -28,6 +31,10 @@ class ActionType(str, Enum):
     WAIT = "wait"
     ANNOTATE = "annotate"
     CLEAR_ANNOTATIONS = "clear_annotations"
+    BROWSER_NAVIGATE = "browser_navigate"
+    BROWSER_CLICK = "browser_click"
+    BROWSER_TYPE = "browser_type"
+    BROWSER_READ = "browser_read"
     RUN_SHELL = "run_shell"
     CALL_MCP = "call_mcp"
     ASK_USER = "ask_user"
@@ -87,6 +94,26 @@ class LongPressAction(BaseModel):
     @classmethod
     def clamp(cls, v: int | float) -> int:
         return _clamp_norm(v)
+
+
+class ClickElementAction(BaseModel):
+    """Click an indexed Native OS / Android Accessibility UI element by `element_id`."""
+
+    type: Literal[ActionType.CLICK_ELEMENT] = ActionType.CLICK_ELEMENT
+    element_id: int = Field(..., ge=1, description="Element ID (#N) from NATIVE UI ACCESSIBILITY TREE")
+    button: Literal["left", "right", "double"] = "left"
+    label: str = ""
+
+
+class TypeElementAction(BaseModel):
+    """Focus and type into an indexed Native OS / Android Accessibility UI element."""
+
+    type: Literal[ActionType.TYPE_ELEMENT] = ActionType.TYPE_ELEMENT
+    element_id: int = Field(..., ge=1, description="Element ID (#N) from NATIVE UI ACCESSIBILITY TREE")
+    text: str
+    press_enter: bool = False
+    clear_before: bool = False
+    label: str = ""
 
 
 class MoveAction(BaseModel):
@@ -180,6 +207,42 @@ class ClearAnnotationsAction(BaseModel):
     type: Literal[ActionType.CLEAR_ANNOTATIONS] = ActionType.CLEAR_ANNOTATIONS
 
 
+class BrowserNavigateAction(BaseModel):
+    """Navigate an active (or auto-launched) CDP browser directly to an HTTP(S) URL."""
+
+    type: Literal[ActionType.BROWSER_NAVIGATE] = ActionType.BROWSER_NAVIGATE
+    url: str = Field(..., min_length=1)
+    launch_if_needed: bool = True
+
+
+class BrowserClickAction(BaseModel):
+    """Click a live DOM element via Chrome DevTools Protocol without hijacking the mouse."""
+
+    type: Literal[ActionType.BROWSER_CLICK] = ActionType.BROWSER_CLICK
+    dom_id: Optional[int] = Field(default=None, ge=1)
+    selector: str = ""
+    label: str = ""
+
+
+class BrowserTypeAction(BaseModel):
+    """Type into a live DOM input/textarea via Chrome DevTools Protocol (React/Vue-safe)."""
+
+    type: Literal[ActionType.BROWSER_TYPE] = ActionType.BROWSER_TYPE
+    dom_id: Optional[int] = Field(default=None, ge=1)
+    selector: str = ""
+    text: str
+    press_enter: bool = False
+    clear_before: bool = True
+    label: str = ""
+
+
+class BrowserReadAction(BaseModel):
+    """Extract clean visible text from the active browser tab via CDP."""
+
+    type: Literal[ActionType.BROWSER_READ] = ActionType.BROWSER_READ
+    max_chars: int = Field(default=1500, ge=200, le=6000)
+
+
 class RunShellAction(BaseModel):
     """Optional hybrid power-tool: run a quick shell command instead of slow clicking."""
 
@@ -212,6 +275,8 @@ PilotAction = Union[
     DoubleClickAction,
     RightClickAction,
     LongPressAction,
+    ClickElementAction,
+    TypeElementAction,
     MoveAction,
     DragAction,
     TypeAction,
@@ -222,6 +287,10 @@ PilotAction = Union[
     WaitAction,
     AnnotateAction,
     ClearAnnotationsAction,
+    BrowserNavigateAction,
+    BrowserClickAction,
+    BrowserTypeAction,
+    BrowserReadAction,
     RunShellAction,
     CallMCPAction,
     AskUserAction,
@@ -248,6 +317,8 @@ def parse_action(raw: dict[str, Any]) -> PilotAction:
         ActionType.DOUBLE_CLICK.value: DoubleClickAction,
         ActionType.RIGHT_CLICK.value: RightClickAction,
         ActionType.LONG_PRESS.value: LongPressAction,
+        ActionType.CLICK_ELEMENT.value: ClickElementAction,
+        ActionType.TYPE_ELEMENT.value: TypeElementAction,
         ActionType.MOVE.value: MoveAction,
         ActionType.DRAG.value: DragAction,
         ActionType.TYPE.value: TypeAction,
@@ -258,6 +329,10 @@ def parse_action(raw: dict[str, Any]) -> PilotAction:
         ActionType.WAIT.value: WaitAction,
         ActionType.ANNOTATE.value: AnnotateAction,
         ActionType.CLEAR_ANNOTATIONS.value: ClearAnnotationsAction,
+        ActionType.BROWSER_NAVIGATE.value: BrowserNavigateAction,
+        ActionType.BROWSER_CLICK.value: BrowserClickAction,
+        ActionType.BROWSER_TYPE.value: BrowserTypeAction,
+        ActionType.BROWSER_READ.value: BrowserReadAction,
         ActionType.RUN_SHELL.value: RunShellAction,
         ActionType.CALL_MCP.value: CallMCPAction,
         ActionType.ASK_USER.value: AskUserAction,

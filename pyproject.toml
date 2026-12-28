@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aether-pilot"
-version = "1.0.0"
-description = "Open-source real-time voice & vision desktop + Android computer-use agent with multi-provider AI, Ollama offline mode, OCR grounding, Jarvis TTS, MCP tools, and transparent on-screen overlay."
+version = "2.0.0"
+description = "Open-source real-time voice, vision, Native Accessibility & Browser CDP computer-use agent for Desktop and Android."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -16,6 +16,9 @@ keywords = [
     "ai",
     "agent",
     "computer-use",
+    "accessibility",
+    "cdp",
+    "browser",
     "desktop",
     "android",
     "voice",
@@ -45,6 +48,7 @@ dependencies = [
     "pydantic>=2.7.0",
     "python-dotenv>=1.0.1",
     "httpx>=0.27.0",
+    "websockets>=13.0",
     "Pillow>=10.3.0",
     "mss>=9.0.1",
     "pyautogui>=0.9.54",

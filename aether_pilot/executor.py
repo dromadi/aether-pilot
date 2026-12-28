@@ -255,6 +255,13 @@ class ActionExecutor:
                 f"User moved mouse to ({cx}, {cy}); pausing Aether Pilot."
             )
 
+    def _sync_expected_cursor(self, fallback_x: int, fallback_y: int) -> None:
+        try:
+            ax, ay = self.backend.position()
+            self.takeover.record_agent_position(ax, ay)
+        except Exception:
+            self.takeover.record_agent_position(fallback_x, fallback_y)
+
     def execute(self, action: PilotAction, monitor: MonitorBounds) -> ExecutionOutcome:
         """Execute a single validated PilotAction."""
         speed = self.config.speed_profile()
@@ -285,7 +292,7 @@ class ActionExecutor:
             if self.on_click_visual:
                 self.on_click_visual(px, py, action.label)
             self.backend.click(px, py, clicks=1, button="left", duration=move_dur)
-            self.takeover.record_agent_position(px, py)
+            self._sync_expected_cursor(px, py)
             return ExecutionOutcome(True, f"Clicked ({action.x}, {action.y}) {action.label}".strip())
 
         if isinstance(action, DoubleClickAction):
@@ -293,7 +300,7 @@ class ActionExecutor:
             if self.on_click_visual:
                 self.on_click_visual(px, py, action.label)
             self.backend.click(px, py, clicks=2, button="left", duration=move_dur)
-            self.takeover.record_agent_position(px, py)
+            self._sync_expected_cursor(px, py)
             return ExecutionOutcome(True, f"Double-clicked ({action.x}, {action.y}) {action.label}".strip())
 
         if isinstance(action, RightClickAction):
@@ -301,7 +308,7 @@ class ActionExecutor:
             if self.on_click_visual:
                 self.on_click_visual(px, py, action.label)
             self.backend.click(px, py, clicks=1, button="right", duration=move_dur)
-            self.takeover.record_agent_position(px, py)
+            self._sync_expected_cursor(px, py)
             return ExecutionOutcome(True, f"Right-clicked ({action.x}, {action.y}) {action.label}".strip())
 
         if isinstance(action, LongPressAction):
@@ -313,7 +320,7 @@ class ActionExecutor:
                 long_press_fn(px, py, action.duration)
             else:
                 self.backend.click(px, py, clicks=1, button="left", duration=move_dur)
-            self.takeover.record_agent_position(px, py)
+            self._sync_expected_cursor(px, py)
             return ExecutionOutcome(
                 True,
                 f"Long-pressed ({action.x}, {action.y}) for {action.duration:.1f}s {action.label}".strip(),
@@ -322,7 +329,7 @@ class ActionExecutor:
         if isinstance(action, MoveAction):
             px, py = monitor.norm_to_pixel(action.x, action.y)
             self.backend.move_to(px, py, duration=move_dur)
-            self.takeover.record_agent_position(px, py)
+            self._sync_expected_cursor(px, py)
             return ExecutionOutcome(True, f"Moved cursor to ({action.x}, {action.y})")
 
         if isinstance(action, DragAction):
@@ -331,7 +338,7 @@ class ActionExecutor:
             if self.on_drag_visual:
                 self.on_drag_visual(sx, sy, ex, ey, action.label)
             self.backend.drag(sx, sy, ex, ey, duration=max(0.2, move_dur))
-            self.takeover.record_agent_position(ex, ey)
+            self._sync_expected_cursor(ex, ey)
             return ExecutionOutcome(
                 True,
                 f"Dragged from ({action.start_x},{action.start_y}) to ({action.end_x},{action.end_y})",

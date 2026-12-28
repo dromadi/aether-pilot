@@ -108,6 +108,7 @@ class FloatingHUD(QWidget):
     command_submitted = Signal(str)
     mic_toggled = Signal()
     tts_toggled = Signal()
+    browser_clicked = Signal()
     new_session_clicked = Signal()
     stop_clicked = Signal()
     pause_toggled = Signal()
@@ -169,6 +170,11 @@ class FloatingHUD(QWidget):
             lambda _: self.speed_changed.emit(str(self.speed_combo.currentData()))
         )
         top_row.addWidget(self.speed_combo)
+
+        self.browser_btn = QPushButton("Browser")
+        self.browser_btn.setToolTip("Launch / connect CDP Browser Bridge for 100% exact DOM control")
+        self.browser_btn.clicked.connect(self.browser_clicked.emit)
+        top_row.addWidget(self.browser_btn)
 
         self.tts_btn = QPushButton("Voice: Off")
         self.tts_btn.setToolTip("Toggle Jarvis spoken voice replies")
@@ -305,9 +311,17 @@ class FloatingHUD(QWidget):
     def sync_from_config(self, config: AetherConfig) -> None:
         self.provider_badge.setText(f"{config.provider.value} · {config.model}")
         mode_tag = "Android ADB" if config.target_mode == TargetMode.ANDROID else "Desktop"
+        layers: list[str] = []
+        if config.enable_accessibility_tree:
+            layers.append("AX")
+        if config.enable_browser_bridge and config.target_mode == TargetMode.DESKTOP:
+            layers.append("CDP")
+        if layers:
+            mode_tag += " · " + "+".join(layers)
         if config.click_approval_mode:
-            mode_tag += " · ClickApproval"
+            mode_tag += " · Approval"
         self.target_badge.setText(f"[{mode_tag}]")
+        self.browser_btn.setVisible(config.target_mode == TargetMode.DESKTOP)
 
         with QSignalBlocker(self.speed_combo):
             idx = self.speed_combo.findData(config.action_speed.value)
