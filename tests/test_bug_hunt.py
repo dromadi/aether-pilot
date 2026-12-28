@@ -442,6 +442,9 @@ async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
         while not await bridge.probe_active_page_ws(timeout=2):
             assert time.monotonic() < deadline, "chromium did not start"
             await asyncio.sleep(0.2)
+        while not await bridge._eval_js("document.readyState == 'complete' && !!window.a"):
+            assert time.monotonic() < deadline, "page did not load"
+            await asyncio.sleep(0.1)
         await bridge.type_dom("halo", selector="#a", press_enter=True)
         assert await bridge._eval_js("n") == 1
         await bridge._eval_js("a.onkeydown=null")

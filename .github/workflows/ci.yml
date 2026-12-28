@@ -33,6 +33,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install pydantic python-dotenv httpx websockets Pillow pytest pytest-asyncio ruff
 
+      - name: Install the full app (Windows)
+        # Also runs the window tests on the system most people use
+        if: runner.os == 'Windows'
+        run: pip install -e .
+
       - name: Lint with Ruff
         run: ruff check aether_pilot tests packaging
 
