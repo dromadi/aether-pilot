@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aether-pilot"
-version = "2.1.0"
+version = "2.2.0"
 description = "Open-source real-time voice, vision, Native Accessibility & Browser CDP computer-use agent for Desktop and Android."
 readme = "README.md"
 license = { text = "MIT" }

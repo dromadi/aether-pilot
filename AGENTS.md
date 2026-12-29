@@ -150,10 +150,9 @@ pytest -q
 
 Bagian ini cepat basi. Periksa PR, rilis, dan `git log` sebelum memakainya, lalu perbarui.
 
-- Rilis publik terakhir **v2.1.0** belum berisi PR #2 (perbaikan bug, Live baru), PR #3 (server
-  MCP), dan PR #6 (perbaikan keamanan). Ketiganya sudah di `main`.
-- Terbaru: kejar ketertinggalan dari Skydive (bertindak selagi model menulis, menunggu layar tenang,
-  Live tanpa headphone). Periksa apakah sudah masuk `main`.
+- Versi di `main`: **v2.2.0**. Isinya PR #2 sampai #6: perbaikan bug, mode Live baru, server MCP dan
+  tombol Connect, perbaikan keamanan, dan bertindak selagi model menulis.
+- **v2.1.0 masih punya celah keamanan** yang ditutup PR #6. Sarankan pemakainya memperbarui.
 - Workflow Release menjalankan `.exe` hasil build: membuka browser, mengetik, dan mengeklik dengan
   mouse sungguhan di Windows dan Linux.
 - **Belum pernah diuji:** aplikasi desktop Claude dan ChatGPT asli, API key asli, layanan Gemini

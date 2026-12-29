@@ -1,4 +1,4 @@
-# Aether Pilot v2.1
+# Aether Pilot v2.2
 
 **1-Click Desktop Installers + Beyond Pixels-Only Computer Use** — open-source real-time voice & vision agent powered by a **3-Layer Hybrid Precision Engine** (**Chromium CDP Browser Bridge** + **Native OS / Android UI Accessibility Tree** + **Local OCR & Vision**), built with **Python + PySide6** for **Windows, macOS, Linux, and Android**.
 
