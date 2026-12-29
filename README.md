@@ -152,6 +152,7 @@ aether_pilot/
 ├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
 ├── mcp_server.py        # MCP server mode: Claude / ChatGPT see and act through the same guardrails
 ├── mcp_setup.py         # Adds Aether Pilot to the Claude Desktop & ChatGPT / Codex config files
+├── typed_lines.py       # What the agent typed and has not submitted yet, shown before Enter
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
 ├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
 ├── live.py              # Real-time Gemini Live session: streams screen + mic, speaks, acts, handles interruptions

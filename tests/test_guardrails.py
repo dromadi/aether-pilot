@@ -777,6 +777,7 @@ def test_ordinary_buttons_do_not_ask(label):
         ("kill_process", True), ("set_permissions", True), ("truncate_table", True), ("query", True),
         ("toggle_light", True), ("get_or_create", True), ("set_status", True), ("status_set", True),
         ("mark_read", True), ("clear_list", True), ("find_and_replace", True), ("git_status", False),
+        ("notes.read", False), ("notes.mark_read", True), ("list.clear", True),
     ],
 )  # fmt: skip
 def test_mcp_tools_run_unasked_only_when_they_read(tool, asks):

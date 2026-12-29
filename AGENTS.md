@@ -51,6 +51,7 @@ Tombol dikenali dari sumber paling pasti lebih dulu:
 | `actions.py` | Semua jenis aksi beserta pemeriksaannya |
 | `safety.py` | Menentukan aksi aman, perlu izin, atau diblokir |
 | `focus.py` | Bertanya ke sistem: jendela mana yang menerima ketikan, terminal atau bukan |
+| `typed_lines.py` | Mencatat teks yang sudah diketik tetapi belum di-Enter, untuk pertanyaan izin |
 | `own_windows.py` | Menjauhkan agen dari jendela Aether Pilot sendiri (Allow, Settings) |
 | `executor.py`, `android.py` | Menggerakkan mouse dan keyboard, atau ponsel |
 | `accessibility.py`, `browser_bridge.py`, `ocr.py`, `screen.py` | Membaca layar |

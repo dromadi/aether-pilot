@@ -292,20 +292,20 @@ def _mcp_words(name: str) -> list[str]:
 
 
 def _mcp_tool_only_reads(server: str, tool: str) -> bool:
-    words = _mcp_words(tool)
-    if any(kw in tool.lower() for kw in _RISKY_MCP_KEYWORDS) or _CHANGING_MCP_WORDS & set(words):
+    if any(kw in tool.lower() for kw in _RISKY_MCP_KEYWORDS) or _CHANGING_MCP_WORDS & set(
+        _mcp_words(tool)
+    ):
         return False
+    words = _mcp_words(re.split(r"[./:]", tool)[-1])  # "notes.read"
     # Many tools carry the name of their server in front
     own_name = "".join(_mcp_words(server))
     while len(words) > 1 and words[0] in own_name:
         words = words[1:]
-    return (
+    return bool(words) and (
         words[0] in _READING_MCP_VERBS
         or (len(words) > 1 and words[1] in _CLEAR_MCP_VERBS)
         or (len(words) == 1 and words[0] in _READING_MCP_NOUNS)
         or words == ["directory", "tree"]
-        if words
-        else False
     )
 
 
