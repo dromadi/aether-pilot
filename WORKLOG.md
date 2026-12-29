@@ -14,6 +14,15 @@ Letakkan tugas terbaru di atas. Pertahankan catatan agen lain.
 
 ## Riwayat
 
+### 2026-12-29 — Izin pencarian aplikasi — Codex — PR #9 sudah di `main`
+
+- **Tindakan dan alasan** — Mengonfirmasi status PR #9 setelah peninjauan. Isi commit
+  `e218ff8` sama dengan yang diuji di `ffba542`. PR #10 menyusul di `6edd1b6`.
+- **Verifikasi** — Kelima pemeriksaan GitHub untuk masing-masing PR lulus di Linux, Windows dan macOS.
+  Di Linux pada `6edd1b6`, Ruff dan 452 tes lulus. Tiga tes khusus Windows dilewati.
+- **Sisa pekerjaan** — Uji langsung koneksi Claude atau ChatGPT dan Esc dua kali di Windows.
+  Kedua perbaikan menunggu v2.2.1 dan belum tersedia di v2.2.0.
+
 ### 2026-12-29 — Esc dua kali di aplikasi Linux — Claude Code — PR #10
 
 - **Tindakan dan alasan** — Di AppImage v2.2.0, Esc dua kali dan tombol pintas tidak bekerja karena
