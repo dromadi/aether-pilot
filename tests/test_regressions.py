@@ -29,6 +29,7 @@ from aether_pilot.android import AndroidInputBackend
 from aether_pilot.browser_bridge import DOMSnapshot
 from aether_pilot.config import AetherConfig, MCPServerConfig, ProviderName
 from aether_pilot.executor import ActionExecutor, PyAutoGUIBackend, normalize_key_for_platform
+from aether_pilot.focus import FocusedWindow
 from aether_pilot.mcp_client import MCPError, MCPManager
 from aether_pilot.providers.anthropic_provider import AnthropicProvider
 from aether_pilot.safety import RiskLevel, SafetyPolicy
@@ -61,6 +62,13 @@ class _Provider:
         pass
 
 
+def _fake_backend():
+    backend = MagicMock()
+    backend.position.return_value = (0, 0)
+    backend.focused_window.return_value = backend.window_at.return_value = FocusedWindow()
+    return backend
+
+
 def _agent(provider, backend=None, bridge=None, **kw):
     cfg = AetherConfig(
         action_speed="fast",
@@ -70,8 +78,7 @@ def _agent(provider, backend=None, bridge=None, **kw):
         enable_audit_log=False,
     )
     if backend is None:
-        backend = MagicMock()
-        backend.position.return_value = (0, 0)
+        backend = _fake_backend()
     return AetherAgent(
         config=cfg,
         provider=provider,
@@ -177,8 +184,7 @@ async def test_resume_from_ui_thread_wakes_paused_agent():
 
 
 async def test_clicking_allow_is_not_a_mouse_takeover():
-    backend = MagicMock()
-    backend.position.return_value = (0, 0)
+    backend = _fake_backend()
 
     async def allow(_action, _reason):
         backend.position.return_value = (900, 900)  # user moved to the Allow button

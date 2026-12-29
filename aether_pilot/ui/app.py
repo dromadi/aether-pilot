@@ -274,6 +274,8 @@ class AetherDesktopApp:
         log_line = f"{prefix}[{event.kind.value}] {event.message}"
         self.hud.append_log(log_line)
 
+        if event.kind == EventKind.ASK_USER:
+            self.hud.show()
         if event.kind == EventKind.ERROR:
             self.hud.set_status(f"Error: {event.message}", event.state)
         else:
@@ -523,10 +525,7 @@ class AetherDesktopApp:
         if self.hud.isVisible():
             self.hud.hide()
         else:
-            self.hud.show()
-            self.hud.raise_()
-            self.hud.activateWindow()
-            self.hud.input_box.setFocus()
+            self.hud.open()
 
     def shutdown(self) -> None:
         """Cleanly stop recording, hotkey listeners, MCP servers, HTTP clients, and event loop."""
@@ -556,7 +555,7 @@ class AetherDesktopApp:
         self.overlay.show()
         if self.remote is not None:
             return self.qt_app.exec()  # the window appears when the client does something
-        self.hud.show()
+        self.hud.open()
         if self.force_onboarding or self.config.needs_onboarding():
             QTimer.singleShot(150, self._open_onboarding)
         elif self.live_mode:

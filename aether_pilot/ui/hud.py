@@ -133,6 +133,8 @@ class FloatingHUD(QWidget):
         self._drag_pos: QPoint | None = None
         self._state = AgentState.IDLE
 
+        # Showing a question must not send what the user is typing elsewhere to our buttons
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -274,6 +276,8 @@ class FloatingHUD(QWidget):
         self.approve_btn = QPushButton("Allow")
         self.approve_btn.setObjectName("ApproveBtn")
         self.approve_btn.clicked.connect(lambda: self._resolve_confirm(True))
+        # A click must not leave the keyboard here, where Space would answer the next question
+        self.approve_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         confirm_layout.addWidget(self.approve_btn)
         self._approve_timer = QTimer(self)
         self._approve_timer.setSingleShot(True)
@@ -324,7 +328,6 @@ class FloatingHUD(QWidget):
 
     def set_remote_mode(self) -> None:
         """An MCP client gives the orders: keep only what the user needs to watch and stop it."""
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         for widget in (
             self.provider_badge, self.target_badge, self.speed_combo, self.browser_btn,
             self.tts_btn, self.new_btn, self.clear_btn, self.settings_btn,
@@ -415,7 +418,7 @@ class FloatingHUD(QWidget):
         self.status_lbl.setText(message)
         if state is not None:
             self._state = state
-            if state != AgentState.WAITING_CONFIRMATION and self.confirm_bar.isVisible():
+            if state != AgentState.WAITING_CONFIRMATION and not self.confirm_bar.isHidden():
                 self._hide_confirmation()  # answered, or replaced by a new instruction
             active = state in (
                 AgentState.RUNNING,
@@ -437,6 +440,7 @@ class FloatingHUD(QWidget):
 
     def show_confirmation(self, reason: str) -> None:
         """Ask for permission. Lines after the first are the exact text it is about."""
+        self.show()  # the user may have hidden it
         question, _, text = reason.partition("\n")
         self.confirm_lbl.setText(f"Review required: {question}")
         self.confirm_text.setPlainText(text)
@@ -456,6 +460,13 @@ class FloatingHUD(QWidget):
         self.move(place.x(), max(area.top(), min(place.y(), area.bottom() - self.height())))
         self._place_before = (place, self.pos())
         self.raise_()  # a window opened since may cover the Allow button
+
+    def open(self) -> None:
+        """Show the window and give it the keyboard, because the user asked for it."""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.input_box.setFocus()
 
     def _hide_confirmation(self) -> None:
         self.confirm_bar.setVisible(False)

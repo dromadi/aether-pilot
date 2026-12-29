@@ -888,6 +888,16 @@ def test_long_questions_say_that_there_is_more_and_stay_on_the_screen(hud):
     assert not hud.confirm_text.isVisible() and not hud.confirm_more.isVisible()
 
 
+def test_a_question_shows_a_hidden_window(hud):
+    hud.hide()
+    hud.show_confirmation("Delete it?")
+    assert hud.isVisible() and hud.confirm_bar.isVisible()
+    hud.hide()  # with the shortcut, while the question is open
+    hud.set_status("Stopped.", AgentState.IDLE)
+    hud.show()
+    assert not hud.confirm_bar.isVisible()
+
+
 def test_a_double_click_on_allow_answers_only_one_question(hud):
     answers = []
     hud.confirm_responded.connect(answers.append)
