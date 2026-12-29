@@ -107,7 +107,7 @@ _DESTRUCTIVE_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\.aether-pilot[/\\]config\.json",
+        r"\.aether-pilot[/\\]+(?:config\b[^/\\]*json|\.env\b)",  # they hold the API keys
         re.IGNORECASE,
     ),
     re.compile(r":\(\)\s*\{\s*:\|:\s*&\s*\};:"),  # fork bomb

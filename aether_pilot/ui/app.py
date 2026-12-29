@@ -11,12 +11,12 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon
 
 from aether_pilot.accessibility import warm_up_accessibility
 from aether_pilot.actions import AnnotateAction, PilotAction
 from aether_pilot.agent import AetherAgent, AgentEvent, AgentState, EventKind
-from aether_pilot.config import ActionSpeed, AetherConfig, TTSBackend
+from aether_pilot.config import UNREADABLE_CONFIG_NAME, ActionSpeed, AetherConfig, TTSBackend
 from aether_pilot.executor import ActionExecutor
 from aether_pilot.mcp_server import McpServer, RemoteControl
 from aether_pilot.safety import DoubleEscDetector
@@ -98,6 +98,7 @@ class AetherDesktopApp:
         self._confirm_future: Optional[asyncio.Future] = None
         self._stop_count = 0  # lets Stop also cancel a run that has not begun yet
         self._live_active = False
+        self._dialog: Optional[QDialog] = None  # the open Settings or Setup Wizard
 
         executor = ActionExecutor(
             config=self.config,
@@ -434,11 +435,15 @@ class AetherDesktopApp:
             self.hud.set_status("No speech detected.")
             return
         self.hud.set_status("Transcribing voice command...")
-        asyncio.run_coroutine_threadsafe(self._transcribe_and_dispatch(wav), self._loop)
+        asyncio.run_coroutine_threadsafe(
+            self._transcribe_and_dispatch(wav, self._stop_count), self._loop
+        )
 
-    async def _transcribe_and_dispatch(self, wav: bytes) -> None:
+    async def _transcribe_and_dispatch(self, wav: bytes, stop_count: int) -> None:
         try:
             transcript = await transcribe_audio(wav, self.config)
+            if stop_count != self._stop_count:
+                return  # Stop was pressed after these words were spoken
             if transcript:
                 self.bridge.voice_transcribed.emit(transcript)
             else:
@@ -498,28 +503,29 @@ class AetherDesktopApp:
         self.config.save()
 
     def _open_onboarding(self) -> None:
-        dlg = OnboardingWizard(self.config, parent=self.hud)
-        if dlg.exec():
-            self.config = dlg.result_config()
-            self.config.save()
-            self.double_esc.window_seconds = self.config.double_esc_window_seconds
-            self.agent.reload_config(self.config)
-            self.hud.sync_from_config(self.config)
-            self.hud.set_status(
-                f"Setup complete ({self.config.provider.value} · {self.config.model})."
-            )
+        self._edit_config(OnboardingWizard, "Setup complete")
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.config, parent=self.hud)
-        if dlg.exec():
+        self._edit_config(SettingsDialog, "Saved settings")
+
+    def _edit_config(self, dialog: type[QDialog], done: str) -> None:
+        if self._dialog is not None:
+            # Two at once would each save the settings as they were when it was opened
+            self._dialog.raise_()
+            self._dialog.activateWindow()
+            return
+        self._dialog = dlg = dialog(self.config, parent=self.hud)
+        try:
+            accepted = dlg.exec()
+        finally:
+            self._dialog = None
+        if accepted:
             self.config = dlg.result_config()
             self.config.save()
             self.double_esc.window_seconds = self.config.double_esc_window_seconds
             self.agent.reload_config(self.config)
             self.hud.sync_from_config(self.config)
-            self.hud.set_status(
-                f"Saved settings ({self.config.provider.value} · {self.config.model})."
-            )
+            self.hud.set_status(f"{done} ({self.config.provider.value} · {self.config.model}).")
 
     def _toggle_hud_visibility(self) -> None:
         if self.hud.isVisible():
@@ -556,6 +562,10 @@ class AetherDesktopApp:
         if self.remote is not None:
             return self.qt_app.exec()  # the window appears when the client does something
         self.hud.open()
+        if self.config._was_unreadable:
+            note = f"Your settings file has a mistake in it. It was kept as {UNREADABLE_CONFIG_NAME}."
+            self.hud.append_log(note)
+            self.hud.set_status(note)
         if self.force_onboarding or self.config.needs_onboarding():
             QTimer.singleShot(150, self._open_onboarding)
         elif self.live_mode:
