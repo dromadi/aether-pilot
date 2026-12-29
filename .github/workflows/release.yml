@@ -95,8 +95,10 @@ jobs:
           fi
           if [[ "${RUNNER_OS}" != "macOS" ]]; then
             export APPIMAGE_EXTRACT_AND_RUN=1
-            "./${{ matrix.asset_path }}" --doctor | tee doctor.txt
+            if [[ "${RUNNER_OS}" == "Linux" ]]; then screen="xvfb-run -a"; fi
+            ${screen:-} "./${{ matrix.asset_path }}" --doctor | tee doctor.txt
             grep -F "[OK]   Echo Cancellation" doctor.txt
+            grep -F "[OK]   Package: pynput" doctor.txt  # pressing Esc twice needs it
           fi
 
       - name: Let the built app use the browser, mouse and keyboard as an MCP client

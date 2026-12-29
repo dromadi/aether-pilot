@@ -156,6 +156,10 @@ def test_build_pyinstaller_args_and_macos_plist(tmp_path: Path):
     assert "--onefile" in linux_onefile
     assert "AetherPilot-Linux-x86_64" in linux_onefile
 
+    # Without these the Linux app cannot see Esc being pressed twice
+    assert {"pynput.keyboard._xorg", "pynput.mouse._xorg"} <= set(linux_onefile)
+    assert "pynput.keyboard._xorg" not in win_args + mac_args
+
     linux_onedir = build_pyinstaller_args("linux", entry, assets, onefile_linux=False)
     assert "--onedir" in linux_onedir
     assert "AetherPilot" in linux_onedir

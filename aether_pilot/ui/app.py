@@ -227,6 +227,7 @@ class AetherDesktopApp:
         try:
             from pynput import keyboard
         except Exception:
+            self.hud.append_log("Pressing Esc twice does not work on this system. Use the Stop button.")
             return
 
         def on_press(key):
