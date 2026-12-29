@@ -117,6 +117,8 @@ pytest -q
   yang mengabaikannya.
 - **Batas peredam gema** di `BargeInGate` disetel lewat simulasi. Setelan yang bagus di data
   penyetelan ternyata gagal di suara lain, jadi selalu uji pada suara yang belum pernah dipakai.
+- **Satu profil browser hanya bisa dibuka sekali.** Membukanya lagi di port lain hanya menitipkan
+  halaman ke jendela lama. Karena itu port-nya dicatat di folder profil (`browser_bridge.py`).
 - **Python 3.10** masih didukung, jadi `tomllib` tidak selalu ada.
 
 ## Git dan rilis

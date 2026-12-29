@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from aether_pilot.agent import AetherAgent, EventKind  # noqa: E402
+from aether_pilot.browser_bridge import BrowserCDPBridge  # noqa: E402
 from aether_pilot.config import ActionSpeed, AetherConfig  # noqa: E402
 from aether_pilot.providers.openai_provider import OpenAIProvider  # noqa: E402
 
@@ -208,6 +209,10 @@ async def main() -> int:
         print(f"{seconds:.2f} s, first action after {first:.2f} s, {asked} model calls, success: {ok}")
     totals = [r[0] for r in results]
     print(f"Median: {statistics.median(totals):.2f} s ({options.speed})")
+    bridge = BrowserCDPBridge(port=options.cdp_port)
+    page = await bridge.probe_active_page_ws()
+    if page:
+        await bridge._cdp_call(page, "Browser.close", {})
     server.shutdown()
     return 0 if all(r[3] for r in results) else 1
 

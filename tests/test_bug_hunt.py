@@ -500,6 +500,64 @@ async def test_a_browser_that_starts_slowly_is_waited_for(monkeypatch, tmp_path)
     assert await bridge.launch_browser() == "ws://ready"
 
 
+@pytest.fixture
+def browser_on_port(monkeypatch, tmp_path):
+    """Pretend that a browser answers on one port only; starting another one hands over to it."""
+    from aether_pilot import browser_bridge as module
+
+    state = SimpleNamespace(port=0, started=[])
+
+    async def probe(self, timeout=0):
+        return f"ws://{self.port}" if self.port == state.port else None
+
+    def start(cmd, **_):
+        state.started.append(cmd)
+        return SimpleNamespace(poll=lambda: 0 if state.port else None)
+
+    monkeypatch.setattr(BrowserCDPBridge, "probe_active_page_ws", probe)
+    monkeypatch.setattr(module, "find_chromium_binary", lambda: "browser")
+    monkeypatch.setattr(module.subprocess, "Popen", start)
+    monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
+    return state
+
+
+async def test_browser_left_open_on_another_port_is_used_again(browser_on_port, monkeypatch):
+    first = BrowserCDPBridge(port=9333)
+    launch = asyncio.create_task(first.launch_browser())
+    await asyncio.sleep(0.1)
+    browser_on_port.port = 9333
+    assert await launch == "ws://9333"
+
+    later, called = BrowserCDPBridge(port=9222), []
+
+    async def call(ws_url, method, params):
+        called.append((ws_url, method))
+        return {"result": {"value": "complete"}}
+
+    monkeypatch.setattr(later, "_cdp_call", call)
+    await later.navigate("https://example.com")
+    assert called[0] == ("ws://9333", "Page.navigate")
+    assert len(browser_on_port.started) == 1
+
+    browser_on_port.port = 0  # the window was closed: the usual port again
+    assert await BrowserCDPBridge(port=9222)._find_open_browser() is None
+
+
+async def test_browser_that_cannot_be_controlled_is_reported_soon(browser_on_port, monkeypatch):
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr("aether_pilot.browser_bridge.asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr("aether_pilot.browser_bridge.time", SimpleNamespace(monotonic=lambda: now))
+    browser_on_port.port = 1  # open, but not on a port that we know
+    with pytest.raises(BrowserBridgeError, match="Close that window"):
+        await BrowserCDPBridge(port=9222).launch_browser()
+    assert now < 12
+
+
 @pytest.mark.skipif(not shutil.which("chromium"), reason="needs a chromium binary")
 async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
     page = (
