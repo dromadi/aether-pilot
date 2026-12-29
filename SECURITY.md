@@ -12,7 +12,7 @@ Aether Pilot is a real-time computer-use agent capable of observing your screen 
    - All provider errors, WebSocket exceptions, voice errors, HUD status updates, and audit log lines pass through `redact_secrets()`, scrubbing configured keys and common token formats (`AIza...`, `sk-...`, `?key=...`).
 
 3. **Child Process Environment Scrubbing:**
-   - Child processes spawned by `RunShellAction` or `MCPStdioClient` have Aether Pilot's cloud API key environment variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`) stripped automatically.
+   - All programs that Aether Pilot starts have Aether Pilot's cloud API key environment variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`) stripped automatically.
 
 4. **Android ADB Shell Injection Prevention:**
    - `AndroidInputBackend` validates ADB device serials (`^[A-Za-z0-9._:-]+$`), whitelists Android keyevents, and escapes all shell metacharacters before invoking `adb shell input text`.
