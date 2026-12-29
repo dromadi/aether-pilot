@@ -253,6 +253,13 @@ async def test_enter_cannot_hide_in_a_combination(keys):
     assert COMMAND in questions[0] and desktop.done == [("write", COMMAND)]
 
 
+async def test_a_shortcut_does_what_it_was_judged_by_in_any_order():
+    desktop = Desktop()
+    keys = {"type": "hotkey", "keys": ["c", "ctrlleft"]}
+    assert await run(desktop, keys, {"type": "press_key", "key": "b+Ctrl"}) == ([], [])
+    assert desktop.done == [("hotkey", ("ctrlleft", "c")), ("hotkey", ("Ctrl", "b"))]
+
+
 async def test_keys_pressed_one_by_one_are_part_of_the_line():
     desktop = Desktop(CONSOLE)
     keys = [{"type": "press_key", "key": k} for k in ("d", "e", "x", "backspace", "l", " ", "a", "enter")]

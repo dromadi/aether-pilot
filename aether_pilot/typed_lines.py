@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from aether_pilot.actions import (
+    MODIFIERS,
     BrowserTypeAction,
     ClickAction,
     ClickElementAction,
@@ -31,7 +32,6 @@ from aether_pilot.focus import WindowKind
 _POINTER = (
     ClickAction, DoubleClickAction, RightClickAction, LongPressAction, ClickElementAction, DragAction,
 )  # fmt: skip
-_MODIFIERS = {"ctrl", "shift", "command", "win", "option", "alt"}
 # Line breaks submit a line. In a terminal some other control characters do too.
 _SUBMITTING_TEXT = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
 # Open a box where Enter starts a program by name. On macOS it does not become the active app.
@@ -166,7 +166,7 @@ class TypedLines:
             self.launcher_open = True
         elif "enter" in keys or keys == {"ctrl", "c"}:
             self._submitted(line)
-            line.unsure = bool(keys - _MODIFIERS - {"enter", "c"})  # typed after it, maybe
+            line.unsure = bool(keys - MODIFIERS - {"enter", "c"})  # typed after it, maybe
         elif keys == {"backspace"}:
             line.unsure = line.unsure or not line.text
             line.text = line.text[:-1]
@@ -176,7 +176,7 @@ class TypedLines:
             if kind == WindowKind.OTHER:
                 self._next_field(line)
             line.unsure = True
-        elif keys and not keys & (_MODIFIERS - {"shift"}):
+        elif keys and not keys & (MODIFIERS - {"shift"}):
             letters = [" " if k == "space" else k for k in sorted(keys) if len(k) == 1 or k == "space"]
             self._add(line, "".join(letters))
             line.unsure = line.unsure or len(keys) > 1 or not letters

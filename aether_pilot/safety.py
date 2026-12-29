@@ -23,6 +23,7 @@ from enum import Enum
 from typing import Optional
 
 from aether_pilot.actions import (
+    MODIFIERS,
     BrowserClickAction,
     BrowserNavigateAction,
     BrowserTypeAction,
@@ -360,7 +361,6 @@ _RISKY_HOTKEYS = {
     *(frozenset({cmd, alt, key}) for cmd in ("cmd", "command") for alt in ("option", "alt") for key in "ijcu"),
 }
 
-_MODIFIERS = {"ctrl", "shift", "command", "win", "option", "alt"}
 # With a modifier, these run the current line in a terminal or paste into it
 _TERMINAL_RUN_KEYS = {"enter", "v", "insert", "j", "m", "o"}
 
@@ -642,7 +642,7 @@ class SafetyPolicy:
             or (
                 scene.kind == WindowKind.TERMINAL
                 and keys & _TERMINAL_RUN_KEYS
-                and keys & _MODIFIERS
+                and keys & MODIFIERS
                 # Where the system does not use Win+Ctrl+M, the terminal gets Ctrl+M
                 and ("ctrl" in keys or not _is_system_shortcut(keys))
             )

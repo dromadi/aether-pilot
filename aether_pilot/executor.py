@@ -37,6 +37,7 @@ from aether_pilot.actions import (
     TypeAction,
     WaitAction,
     canonical_key,
+    modifiers_first,
     normalize_key_for_platform,
 )
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
@@ -543,7 +544,7 @@ class ActionExecutor:
             return ExecutionOutcome(True, f"Pressed key '{action.key}'")
 
         if isinstance(action, HotkeyAction):
-            self.backend.hotkey(action.keys)
+            self.backend.hotkey(modifiers_first(action.keys))
             return ExecutionOutcome(True, f"Pressed hotkey {'+'.join(action.keys)}")
 
         if isinstance(action, ScrollAction):

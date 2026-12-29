@@ -101,6 +101,14 @@ def normalize_key_for_platform(key: str) -> str:
     return k
 
 
+MODIFIERS = frozenset({"ctrl", "shift", "command", "win", "option", "alt"})
+
+
+def modifiers_first(keys: list[str]) -> list[str]:
+    """The order to press them in: with ["c", "ctrl"] as written, "c" would be typed."""
+    return sorted(keys, key=lambda key: normalize_key_for_platform(key) not in MODIFIERS)
+
+
 def _split_combo(key: str) -> list[str]:
     """Split "ctrl+shift+t" into its keys; a lone "+" is the plus key itself."""
     parts = [part for part in key.split("+") if part.strip()]
