@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any, Optional
 
 from aether_pilot.accessibility import UIElementSnapshot
-from aether_pilot.actions import AgentPlan
+from aether_pilot.actions import ActionType, AgentPlan
 from aether_pilot.agent import AetherAgent, AgentState, EventKind
 from aether_pilot.browser_bridge import DOMSnapshot
 from aether_pilot.providers.gemini_live import (
@@ -167,6 +167,8 @@ class LiveRunner:
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            if self._active_call:
+                await self.agent.abandon(tasks[1])
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -369,6 +371,9 @@ class LiveRunner:
             plan = AgentPlan(actions=parse_live_actions(args))
         except ValueError as exc:
             return {"error": f"Invalid actions: {str(exc)[:300]}"}
+        if not self.goal and any(a.type in (ActionType.ASK_USER, ActionType.DONE) for a in plan.actions):
+            # Both end a task, and here they would hang up on the user
+            return {"error": "This is a conversation. Say it to the user instead."}
 
         if self._user_spoke:
             # Between requests the mouse is the user's; moving it is not a takeover

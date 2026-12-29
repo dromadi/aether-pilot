@@ -63,7 +63,7 @@ async def verify_provider_connection_async(
             if provider == ProviderName.GEMINI:
                 resp = await client.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
-                    params={"key": key},
+                    headers={"x-goog-api-key": key},
                 )
                 if resp.status_code == 200:
                     return True, "Gemini API key verified!"

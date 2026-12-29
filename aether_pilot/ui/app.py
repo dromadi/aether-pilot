@@ -11,12 +11,12 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon
 
 from aether_pilot.accessibility import warm_up_accessibility
 from aether_pilot.actions import AnnotateAction, PilotAction
 from aether_pilot.agent import AetherAgent, AgentEvent, AgentState, EventKind
-from aether_pilot.config import ActionSpeed, AetherConfig, TTSBackend
+from aether_pilot.config import UNREADABLE_CONFIG_NAME, ActionSpeed, AetherConfig, TTSBackend
 from aether_pilot.executor import ActionExecutor
 from aether_pilot.mcp_server import McpServer, RemoteControl
 from aether_pilot.safety import DoubleEscDetector
@@ -25,6 +25,7 @@ from aether_pilot.ui.hud import FloatingHUD
 from aether_pilot.ui.onboarding import OnboardingWizard
 from aether_pilot.ui.overlay import ScreenOverlay
 from aether_pilot.ui.settings_dialog import SettingsDialog
+from aether_pilot.ui.window_watch import visible_window_rects
 from aether_pilot.voice import LiveAudio, VoiceError, VoiceRecorder, transcribe_audio
 
 
@@ -45,6 +46,7 @@ class _QtBridge(QObject):
     emergency_stop = Signal()
     remote_activity = Signal()
     remote_closed = Signal()
+    windows_asked = Signal(object)
 
 
 def _create_orb_icon() -> QIcon:
@@ -96,6 +98,7 @@ class AetherDesktopApp:
         self._confirm_future: Optional[asyncio.Future] = None
         self._stop_count = 0  # lets Stop also cancel a run that has not begun yet
         self._live_active = False
+        self._dialog: Optional[QDialog] = None  # the open Settings or Setup Wizard
 
         executor = ActionExecutor(
             config=self.config,
@@ -125,6 +128,14 @@ class AetherDesktopApp:
             self._rest_timer.setInterval(20_000)
             self._rest_timer.timeout.connect(self._on_remote_quiet)
 
+        self.agent.own_windows.ask_ui = self._ask_where_windows_are
+        self._window_note_timer = QTimer()  # another running copy must not press our buttons
+        self._window_note_timer.setInterval(500)
+        self._window_note_timer.timeout.connect(
+            lambda: self.agent.own_windows.note(visible_window_rects())
+        )
+        self._window_note_timer.start()
+
         self._connect_signals()
         if mcp_server is not None and self.remote is not None:
             mcp_server.attach(self.remote, self._loop, self.bridge.remote_closed.emit)
@@ -147,6 +158,7 @@ class AetherDesktopApp:
         self.bridge.toggle_hud.connect(self._toggle_hud_visibility)
         self.bridge.emergency_stop.connect(self._on_double_esc)
         self.bridge.remote_activity.connect(self._on_remote_activity)
+        self.bridge.windows_asked.connect(self._tell_where_windows_are)
         # Queued: quitting only works once the event loop runs
         self.bridge.remote_closed.connect(self.qt_app.quit, Qt.ConnectionType.QueuedConnection)
 
@@ -266,10 +278,14 @@ class AetherDesktopApp:
         log_line = f"{prefix}[{event.kind.value}] {event.message}"
         self.hud.append_log(log_line)
 
+        if event.kind == EventKind.ASK_USER:
+            self.hud.show()
         if event.kind == EventKind.ERROR:
             self.hud.set_status(f"Error: {event.message}", event.state)
         else:
-            self.hud.set_status(f"{prefix}{event.message}", event.state)
+            # The rest of a question is the text it is about, which the HUD shows in full
+            shown = event.message.split("\n", 1)[0] if event.kind == EventKind.CONFIRM_REQUEST else event.message
+            self.hud.set_status(f"{prefix}{shown}", event.state)
 
         if self.remote is not None:
             stopped = self.remote.is_stopped
@@ -300,6 +316,16 @@ class AetherDesktopApp:
         if self.remote is not None and self.agent.state == AgentState.IDLE:
             return  # nothing to stop; Esc was meant for another program
         self._on_emergency_stop()
+
+    def _ask_where_windows_are(self) -> concurrent.futures.Future:
+        """Called by the agent's thread; widgets may only be read from the UI thread."""
+        answer: concurrent.futures.Future = concurrent.futures.Future()
+        self.bridge.windows_asked.emit(answer)
+        return answer
+
+    def _tell_where_windows_are(self, answer: concurrent.futures.Future) -> None:
+        if answer.set_running_or_notify_cancel():
+            answer.set_result(visible_window_rects())
 
     async def _request_confirmation_async(self, action: PilotAction, reason: str) -> bool:
         fut: asyncio.Future = self._loop.create_future()
@@ -412,11 +438,15 @@ class AetherDesktopApp:
             self.hud.set_status("No speech detected.")
             return
         self.hud.set_status("Transcribing voice command...")
-        asyncio.run_coroutine_threadsafe(self._transcribe_and_dispatch(wav), self._loop)
+        asyncio.run_coroutine_threadsafe(
+            self._transcribe_and_dispatch(wav, self._stop_count), self._loop
+        )
 
-    async def _transcribe_and_dispatch(self, wav: bytes) -> None:
+    async def _transcribe_and_dispatch(self, wav: bytes, stop_count: int) -> None:
         try:
             transcript = await transcribe_audio(wav, self.config)
+            if stop_count != self._stop_count:
+                return  # Stop was pressed after these words were spoken
             if transcript:
                 self.bridge.voice_transcribed.emit(transcript)
             else:
@@ -476,37 +506,35 @@ class AetherDesktopApp:
         self.config.save()
 
     def _open_onboarding(self) -> None:
-        dlg = OnboardingWizard(self.config, parent=self.hud)
-        if dlg.exec():
-            self.config = dlg.result_config()
-            self.config.save()
-            self.double_esc.window_seconds = self.config.double_esc_window_seconds
-            self.agent.reload_config(self.config)
-            self.hud.sync_from_config(self.config)
-            self.hud.set_status(
-                f"Setup complete ({self.config.provider.value} · {self.config.model})."
-            )
+        self._edit_config(OnboardingWizard, "Setup complete")
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.config, parent=self.hud)
-        if dlg.exec():
+        self._edit_config(SettingsDialog, "Saved settings")
+
+    def _edit_config(self, dialog: type[QDialog], done: str) -> None:
+        if self._dialog is not None:
+            # Two at once would each save the settings as they were when it was opened
+            self._dialog.raise_()
+            self._dialog.activateWindow()
+            return
+        self._dialog = dlg = dialog(self.config, parent=self.hud)
+        try:
+            accepted = dlg.exec()
+        finally:
+            self._dialog = None
+        if accepted:
             self.config = dlg.result_config()
             self.config.save()
             self.double_esc.window_seconds = self.config.double_esc_window_seconds
             self.agent.reload_config(self.config)
             self.hud.sync_from_config(self.config)
-            self.hud.set_status(
-                f"Saved settings ({self.config.provider.value} · {self.config.model})."
-            )
+            self.hud.set_status(f"{done} ({self.config.provider.value} · {self.config.model}).")
 
     def _toggle_hud_visibility(self) -> None:
         if self.hud.isVisible():
             self.hud.hide()
         else:
-            self.hud.show()
-            self.hud.raise_()
-            self.hud.activateWindow()
-            self.hud.input_box.setFocus()
+            self.hud.open()
 
     def shutdown(self) -> None:
         """Cleanly stop recording, hotkey listeners, MCP servers, HTTP clients, and event loop."""
@@ -518,6 +546,8 @@ class AetherDesktopApp:
             except Exception:
                 pass
         self._hotkey_listeners.clear()
+        self._window_note_timer.stop()
+        self.agent.own_windows.forget()
 
         self._on_confirm_responded(False)
         self.agent.stop("Shutting down.")
@@ -534,7 +564,11 @@ class AetherDesktopApp:
         self.overlay.show()
         if self.remote is not None:
             return self.qt_app.exec()  # the window appears when the client does something
-        self.hud.show()
+        self.hud.open()
+        if self.config._was_unreadable:
+            note = f"Your settings file has a mistake in it. It was kept as {UNREADABLE_CONFIG_NAME}."
+            self.hud.append_log(note)
+            self.hud.set_status(note)
         if self.force_onboarding or self.config.needs_onboarding():
             QTimer.singleShot(150, self._open_onboarding)
         elif self.live_mode:

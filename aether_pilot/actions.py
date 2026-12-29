@@ -8,6 +8,7 @@ Supports three complementary precision layers:
 
 from __future__ import annotations
 
+import sys
 from enum import Enum
 from typing import Any, Literal, Optional, Union
 
@@ -54,12 +55,58 @@ _KEY_ALIASES = {
     "page_up": "pageup",
     "page_down": "pagedown",
     "spacebar": "space",
+    "escape": "esc",
+    "opt": "option",
+    # The characters themselves
+    "\n": "enter",
+    "\r": "enter",
+    "\t": "tab",
+    " ": "space",
+    # One side of the keyboard; "ctrlleft" and "ctrl" are the same key to the safety rules
+    **{f"{name}{side}": name for name in ("ctrl", "shift", "alt", "win", "option") for side in ("left", "right")},
+}
+
+
+_DESKTOP_KEY_ALIASES = {
+    "volume_up": "volumeup",
+    "volume_down": "volumedown",
+    "volume_mute": "volumemute",
+    "mute": "volumemute",
+    "play_pause": "playpause",
 }
 
 
 def canonical_key(key: str) -> str:
-    name = key.lower().strip()
+    name = key.lower()
+    name = name if name in _KEY_ALIASES else name.strip()
     return _KEY_ALIASES.get(name, name)
+
+
+def normalize_key_for_platform(key: str) -> str:
+    """The key that is really pressed on this system: "cmd" is Ctrl on Windows and Linux."""
+    k = canonical_key(key)
+    k = _DESKTOP_KEY_ALIASES.get(k, k)
+    if sys.platform == "darwin":
+        if k in ("cmd", "super", "meta", "win"):
+            return "command"
+        if k == "alt":
+            return "option"
+    else:
+        if k in ("cmd", "command"):
+            return "ctrl"
+        if k in ("super", "meta"):
+            return "win"
+        if k == "option":
+            return "alt"
+    return k
+
+
+MODIFIERS = frozenset({"ctrl", "shift", "command", "win", "option", "alt"})
+
+
+def modifiers_first(keys: list[str]) -> list[str]:
+    """The order to press them in: with ["c", "ctrl"] as written, "c" would be typed."""
+    return sorted(keys, key=lambda key: normalize_key_for_platform(key) not in MODIFIERS)
 
 
 def _split_combo(key: str) -> list[str]:
@@ -71,7 +118,10 @@ def _split_combo(key: str) -> list[str]:
 
 
 def _clamp_norm(value: int | float) -> int:
-    return max(0, min(1000, round(float(value))))
+    try:
+        return max(0, min(1000, round(float(value))))
+    except (TypeError, OverflowError) as exc:  # a list or infinity; callers expect ValueError
+        raise ValueError(f"{value!r} is not a coordinate from 0 to 1000") from exc
 
 
 class ClickAction(BaseModel):

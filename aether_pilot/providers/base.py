@@ -418,7 +418,6 @@ class PlanRequest:
     payload: dict[str, Any]
     brief: dict[str, Any] = field(default_factory=dict)  # options that shorten the thinking
     headers: Optional[dict[str, str]] = None
-    params: Optional[dict[str, str]] = None
     stream_url: str = ""  # when it differs from `url`
     stream_payload: dict[str, Any] = field(default_factory=dict)
     stream_params: dict[str, str] = field(default_factory=dict)
@@ -479,7 +478,6 @@ class HttpPlanProvider(BaseProvider):
             json_payload=request.payload,
             brief=request.brief,
             headers=request.headers,
-            params=request.params,
         )
         try:
             return self._answer_text(data)
@@ -521,7 +519,7 @@ class HttpPlanProvider(BaseProvider):
                 request.stream_url or request.url,
                 json_payload={**request.payload, **request.stream_payload, **brief},
                 headers=request.headers,
-                params={**(request.params or {}), **request.stream_params} or None,
+                params=request.stream_params or None,
                 stream=True,
             )
         except ProviderError as exc:

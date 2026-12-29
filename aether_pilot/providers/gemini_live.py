@@ -16,6 +16,7 @@ from typing import Any
 
 from aether_pilot.actions import ActionType, PilotAction, parse_action
 from aether_pilot.audit_log import redact_secrets
+from aether_pilot.platform_utils import within
 from aether_pilot.providers.base import ProviderError, build_live_system_prompt
 
 COMPUTER_TOOL = "computer"
@@ -79,7 +80,7 @@ class LiveSessionConfig:
 
     @property
     def ws_url(self) -> str:
-        return f"{self.ws_host}{_WS_PATH}?key={self.api_key}"
+        return f"{self.ws_host}{_WS_PATH}"
 
 
 def parse_live_actions(args: Any) -> list[PilotAction]:
@@ -93,7 +94,8 @@ def parse_live_actions(args: Any) -> list[PilotAction]:
             raise ValueError("Each action must be an object.")
         item = dict(item)
         if "arguments_json" in item:
-            item["arguments"] = json.loads(item.pop("arguments_json") or "{}")
+            arguments = item.pop("arguments_json") or {}
+            item["arguments"] = json.loads(arguments) if isinstance(arguments, str) else arguments
         actions.append(parse_action(item))
     return actions
 
@@ -213,7 +215,11 @@ class GeminiLiveSession:
 
         await self.close()
         try:
-            self._ws = await websockets.connect(self.config.ws_url, max_size=16 * 1024 * 1024)
+            self._ws = await websockets.connect(
+                self.config.ws_url,
+                additional_headers={"x-goog-api-key": self.config.api_key},
+                max_size=16 * 1024 * 1024,
+            )
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", 0)
             raise LiveConnectionLost(
@@ -222,7 +228,7 @@ class GeminiLiveSession:
             ) from exc
         await self._send(self.build_setup_payload())
         try:
-            await asyncio.wait_for(self._wait_for_setup(), timeout=20)
+            await within(self._wait_for_setup(), 20)
         except asyncio.TimeoutError as exc:
             raise LiveConnectionLost("Gemini Live did not answer in time.", retryable=True) from exc
 

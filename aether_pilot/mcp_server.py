@@ -190,8 +190,7 @@ class RemoteControl:
             return task.result()
         finally:
             if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                await self.agent.abandon(task)
                 if self.agent.state == AgentState.WAITING_CONFIRMATION:
                     self.agent.emit(
                         EventKind.STATE, "Not answered, so not done.", state=AgentState.RUNNING

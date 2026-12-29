@@ -26,16 +26,10 @@ from urllib.parse import urlparse
 import httpx
 
 from aether_pilot.audit_log import enforce_private_permissions
+from aether_pilot.platform_utils import child_env, within
 
 _ALLOWED_CDP_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _ALLOWED_NAV_SCHEMES = {"http", "https"}
-_SENSITIVE_ENV_KEYS = {
-    "GEMINI_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENROUTER_API_KEY",
-}
-
 
 class BrowserBridgeError(RuntimeError):
     """Raised when a CDP browser connection, security check, or DOM action fails."""
@@ -320,7 +314,6 @@ class BrowserCDPBridge:
         profile_dir.mkdir(parents=True, exist_ok=True)
         enforce_private_permissions(profile_dir, is_dir=True)
 
-        sanitized_env = {k: v for k, v in os.environ.items() if k not in _SENSITIVE_ENV_KEYS}
         cmd = [
             binary,
             f"--remote-debugging-port={self.port}",
@@ -334,7 +327,7 @@ class BrowserCDPBridge:
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=sanitized_env,
+            env=child_env(),
         )
 
         # A first start with a new profile can take over 10 seconds on a slow machine
@@ -392,7 +385,7 @@ class BrowserCDPBridge:
             ) as ws:
                 await ws.send(json.dumps({"id": req_id, "method": method, "params": params}))
                 while True:
-                    raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
+                    raw = await within(ws.recv(), 12.0)
                     msg = json.loads(raw)
                     if msg.get("id") != req_id:
                         continue
@@ -455,15 +448,16 @@ class BrowserCDPBridge:
             await asyncio.sleep(0.05)
 
     async def describe_selector(self, selector: str) -> str:
-        """Return the real label of the node a CSS selector matches ("" when unavailable)."""
+        """Return the real names of the node a CSS selector matches, one per line."""
         js = f"""
         (() => {{
           const el = {_build_dom_lookup_js(dom_id=None, selector=selector)};
           if (!el) return '';
-          return [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' &&
+          const names = [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' &&
             ['button', 'submit', 'reset'].includes(el.type) ? el.value : '',
-            el.getAttribute('title'), el.getAttribute('href')]
-            .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200);
+            el.getAttribute('title'), typeof el.href === 'string' ? el.href : '']
+            .map(name => (name || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
+          return [...new Set(names)].join('\\n').slice(0, 200);
         }})()
         """
         try:

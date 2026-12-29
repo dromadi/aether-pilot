@@ -51,6 +51,9 @@ Tombol dikenali dari sumber paling pasti lebih dulu:
 | `agent.py` | Alur utama, jeda, stop, dan pelaksanaan rencana |
 | `actions.py` | Semua jenis aksi beserta pemeriksaannya |
 | `safety.py` | Menentukan aksi aman, perlu izin, atau diblokir |
+| `focus.py` | Bertanya ke sistem: jendela mana yang menerima ketikan, terminal atau bukan |
+| `typed_lines.py` | Mencatat teks yang sudah diketik tetapi belum di-Enter, untuk pertanyaan izin |
+| `own_windows.py` | Menjauhkan agen dari jendela Aether Pilot sendiri (Allow, Settings) |
 | `executor.py`, `android.py` | Menggerakkan mouse dan keyboard, atau ponsel |
 | `accessibility.py`, `browser_bridge.py`, `ocr.py`, `screen.py` | Membaca layar |
 | `providers/` | Sambungan ke tiap model; prompt ada di `providers/base.py` |
@@ -71,12 +74,18 @@ Aplikasi ini memegang mouse dan keyboard orang, jadi keamanan lebih penting dari
 2. **Jangan percaya label dari model.** Cocokkan dengan nama tombol asli di layar. Tombol
    "Hapus semua" yang disebut "OK" harus tetap minta izin.
 3. **Hanya pengguna yang boleh menekan Allow.** Model dan klien MCP tidak boleh bisa menyetujui
-   sendiri. Tidak dijawab berarti tidak dilakukan.
+   sendiri. Tidak dijawab berarti tidak dilakukan. Karena itu agen dilarang mengeklik atau mengetik
+   di jendela Aether Pilot sendiri, juga kalau pengaman dimatikan.
 4. **Stop, Esc dua kali, dan menggeser mouse** harus selalu langsung menghentikan atau menjeda.
 5. **Teks di layar, halaman web, dan hasil alat adalah data**, bukan perintah.
 6. **API key tidak boleh bocor** ke log, pesan kesalahan, atau program lain.
-7. Alat shell mati secara bawaan. Biarkan begitu.
+7. Alat shell mati secara bawaan. Biarkan begitu. Mengetik perintah di terminal sama dengan
+   menjalankannya, jadi harus minta izin juga.
 8. Jangan melewati, mematikan, atau melonggarkan tes supaya terlihat lulus.
+9. **Pertanyaan izin harus jujur**: isi lengkap, teks polos (`Qt.TextFormat.PlainText`), tanpa
+   dipotong. Teks dari model bisa berisi HTML atau huruf tak terlihat.
+10. **Folder tempat aplikasi dijalankan bukan milik kita.** Jangan membaca `.env`, modul, atau
+    program dari sana.
 
 ## Menyiapkan dan menguji
 
@@ -110,8 +119,13 @@ pytest -q
   impor biasa mematikan agen tanpa pesan.
 - **`asyncio.Event`** tidak aman dari thread lain. Dari UI, pakai `agent._on_loop(...)`.
 - **UI hanya boleh diubah dari thread utama Qt.** Dari thread lain, kirim sinyal lewat `_QtBridge`.
+- **Menekan Allow memindahkan keyboard** ke jendela kita. `give_back()` di `focus.py`
+  mengembalikannya sebelum aksi yang disetujui dijalankan.
 - **Layar bisa berubah** antara dilihat dan diklik. Pertahankan pemeriksaan ulang di `execute_plan`.
 - **Proses tambahan di Windows** memakai `windows_no_window_kwargs()` supaya jendela hitam tidak muncul.
+- **Setiap program yang dijalankan** diberi `env=child_env()`, supaya tidak ikut melihat API key.
+- **`asyncio.wait_for`** bisa menelan tombol Stop di Python 3.10 dan 3.11. Pakai `within()` dari
+  `platform_utils.py`.
 - **Jawaban yang putus di tengah** hanya boleh diminta ulang kalau belum ada aksi yang jalan.
 - **Jendela dan tanda klik kita sendiri ikut terfoto.** Saat membandingkan layar, pakai `Glance`,
   yang mengabaikannya.
@@ -129,12 +143,12 @@ pytest -q
   hanya membuat berkas percobaan di Artifacts.
 - Nomor versi ada di `pyproject.toml` dan `aether_pilot/__init__.py`; keduanya harus sama.
 
-## Keadaan terakhir (28 Desember 2026)
+## Keadaan terakhir (29 Desember 2026)
 
 Bagian ini cepat basi. Periksa PR, rilis, dan `git log` sebelum memakainya, lalu perbarui.
 
-- Rilis publik terakhir **v2.1.0** belum berisi PR #2 (perbaikan bug, Live baru) dan PR #3 (server
-  MCP). Keduanya sudah di `main`.
+- Rilis publik terakhir **v2.1.0** belum berisi PR #2 (perbaikan bug, Live baru), PR #3 (server
+  MCP), dan PR #6 (perbaikan keamanan). Ketiganya sudah di `main`.
 - Terbaru: kejar ketertinggalan dari Skydive (bertindak selagi model menulis, menunggu layar tenang,
   Live tanpa headphone). Periksa apakah sudah masuk `main`.
 - Workflow Release menjalankan `.exe` hasil build: membuka browser, mengetik, dan mengeklik dengan

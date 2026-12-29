@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -30,10 +31,12 @@ from aether_pilot.actions import (
 from aether_pilot.agent import AetherAgent, AgentState
 from aether_pilot.android import AndroidInputBackend
 from aether_pilot.browser_bridge import BrowserBridgeError, BrowserCDPBridge
-from aether_pilot.config import AetherConfig
+from aether_pilot.config import UNREADABLE_CONFIG_NAME, AetherConfig
 from aether_pilot.executor import ActionExecutor, PyAutoGUIBackend
 from aether_pilot.mcp_client import MCPError, MCPStdioClient
 from aether_pilot.ocr import parse_tesseract_tsv
+from aether_pilot.providers.gemini import GeminiProvider
+from aether_pilot.providers.gemini_live import parse_live_actions
 from aether_pilot.providers.ollama import OllamaProvider
 from aether_pilot.safety import RiskLevel, SafetyPolicy
 from aether_pilot.screen import MonitorBounds, ScreenCapture
@@ -479,12 +482,145 @@ def test_command_given_right_after_stop_runs_as_a_new_task(desktop):
 
 def test_silence_is_not_transcribed(desktop, monkeypatch):
     sent = []
-    monkeypatch.setattr(desktop, "_transcribe_and_dispatch", lambda wav: sent.append(wav))
+    monkeypatch.setattr(desktop, "_transcribe_and_dispatch", lambda wav, _: sent.append(wav))
     desktop.voice.is_recording = True
     desktop.voice.heard_speech = False
     desktop._finish_recording(automatic=True)
     assert sent == []
     assert "No speech" in desktop.hud.status_lbl.text()
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_stop_also_cancels_words_that_are_still_being_transcribed(desktop, monkeypatch, stopped):
+    from aether_pilot.ui import app as module
+
+    ready, heard = threading.Event(), []
+
+    async def transcribe(_wav, _config):
+        await asyncio.to_thread(ready.wait, 5)
+        return "delete the files"
+
+    async def run(goal):
+        heard.append(goal)
+
+    monkeypatch.setattr(module, "transcribe_audio", transcribe)
+    desktop.agent.run = run
+    desktop.voice.is_recording = desktop.voice.heard_speech = True
+    desktop._finish_recording(automatic=True)
+    if stopped:
+        desktop._on_emergency_stop()
+    ready.set()
+    deadline = time.monotonic() + (0.5 if stopped else 5)
+    while time.monotonic() < deadline and not heard:
+        desktop.qt_app.processEvents()
+        time.sleep(0.01)
+    assert heard == ([] if stopped else ["delete the files"])
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "click", "x": [500, 300], "y": 1},
+        {"type": "drag", "start_x": 1, "start_y": 1, "end_x": float("inf"), "end_y": 1},
+        {"type": "call_mcp", "server": "s", "tool": "t", "arguments_json": 5},
+    ],
+)
+def test_a_malformed_action_is_a_value_error(action):
+    with pytest.raises(ValueError):  # what every caller handles; anything else ended the task
+        parse_live_actions({"actions": [action]})
+
+
+async def test_the_gemini_key_is_not_part_of_an_address(monkeypatch):
+    from aether_pilot import voice
+
+    asked = []
+
+    def answer(request):
+        asked.append((request.headers.get("x-goog-api-key"), "my-key" in str(request.url)))
+        plan = '{"actions": [{"type": "done", "summary": "ok"}]}'
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": plan}]}}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **k: real(**{**k, "transport": httpx.MockTransport(answer)})
+    )
+    await GeminiProvider(api_key="my-key", model="m").plan_step("x", FakeScreen().capture(), [])
+    await voice._transcribe_gemini(b"wav", "my-key", "id")
+    assert asked == [("my-key", False)] * 2
+
+
+def test_mcp_arguments_may_be_an_object():
+    call = {"type": "call_mcp", "server": "s", "tool": "t", "arguments_json": {"a": 1}}
+    assert parse_live_actions({"actions": [call]})[0].arguments == {"a": 1}
+
+
+@pytest.mark.parametrize("content", ['{"gemini_api_key": "my-key",,}', '["my-key"]'])
+def test_a_settings_file_with_a_mistake_is_kept(tmp_path, content):
+    path = tmp_path / "config.json"
+    path.write_text(content)
+    AetherConfig.load(path, load_env=False).save(path)
+    kept = tmp_path / UNREADABLE_CONFIG_NAME
+    assert kept.read_text() == content
+
+
+@pytest.mark.parametrize("name", ["config.json", UNREADABLE_CONFIG_NAME, ".env"])
+@pytest.mark.parametrize("folder", ["~/.aether-pilot/", "%USERPROFILE%\\.aether-pilot\\", "~/.aether-pilot//"])
+def test_files_with_api_keys_are_out_of_reach(folder, name):
+    for action in (TypeAction(text=f"type {folder}{name}"), RunShellAction(command=f"cat {folder}{name}")):
+        assert SafetyPolicy(allow_shell_tool=True).evaluate(action).level == RiskLevel.BLOCKED
+
+
+def test_settings_and_wizard_are_not_open_at_the_same_time(desktop, monkeypatch):
+    from aether_pilot.ui import app as module
+
+    opened = []
+
+    class Dialog:
+        def __init__(self, config, parent):
+            opened.append(self)
+
+        def exec(self):
+            if len(opened) == 1:
+                desktop._open_settings()  # from the tray, which stays usable
+            return False
+
+        def raise_(self):
+            pass
+
+        activateWindow = raise_
+
+    monkeypatch.setattr(module, "SettingsDialog", Dialog)
+    monkeypatch.setattr(module, "OnboardingWizard", Dialog)
+    desktop._open_onboarding()
+    assert len(opened) == 1
+    desktop._open_settings()  # closed again, so this one opens
+    assert len(opened) == 2
+
+
+@pytest.mark.parametrize("then", ["stop", "speak"])
+def test_speech_that_has_not_begun_can_be_stopped(monkeypatch, then):
+    from aether_pilot import tts
+
+    begun, threads = [], []
+
+    class Later:
+        def __init__(self, target, daemon):
+            threads.append(target)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(tts.JarvisSpeaker, "_build_system_command", staticmethod(lambda text: [text]))
+    monkeypatch.setattr(tts, "threading", SimpleNamespace(Lock=threading.Lock, Thread=Later))
+    monkeypatch.setattr(
+        tts.subprocess, "Popen", lambda cmd, **_: begun.append(cmd[0]) or MagicMock()
+    )
+    speaker = tts.JarvisSpeaker(AetherConfig(tts_backend="system"))
+    speaker.speak("one")
+    speaker.stop() if then == "stop" else speaker.speak("two")
+    for thread in threads:
+        thread()
+    assert begun == ([] if then == "stop" else ["two"])
 
 
 # --- Real browser ---------------------------------------------------------------

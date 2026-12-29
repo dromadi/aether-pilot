@@ -14,7 +14,7 @@ from typing import Optional
 from PIL import Image
 
 from aether_pilot.actions import canonical_key
-from aether_pilot.platform_utils import windows_no_window_kwargs
+from aether_pilot.platform_utils import child_env, windows_no_window_kwargs
 from aether_pilot.screen import MonitorBounds, ScreenCapture, ScreenFrame
 
 
@@ -109,6 +109,7 @@ class AndroidScreenCapture(ScreenCapture):
                 capture_output=True,
                 timeout=15,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
         except FileNotFoundError as exc:
@@ -140,6 +141,7 @@ class AndroidInputBackend:
             text=True,
             timeout=15,
             check=False,
+            env=child_env(),
             **windows_no_window_kwargs(),
         )
         if proc.returncode != 0:

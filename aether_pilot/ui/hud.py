@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import sys
-
-from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -20,6 +18,7 @@ from PySide6.QtWidgets import (
 from aether_pilot.agent import AgentState
 from aether_pilot.config import ActionSpeed, AetherConfig, TargetMode, TTSBackend
 from aether_pilot.screen import Area
+from aether_pilot.ui.window_watch import mouse_rect
 
 _HUD_STYLESHEET = """
 QWidget#HudCard {
@@ -113,6 +112,9 @@ QLabel#TargetBadge {
 class FloatingHUD(QWidget):
     """Draggable floating command bar at the bottom center of the screen."""
 
+    READ_FIRST_MS = 500  # Allow does nothing until a new question has been up this long
+    MAX_CONFIRM_LINES = 8
+
     command_submitted = Signal(str)
     mic_toggled = Signal()
     live_toggled = Signal()
@@ -129,10 +131,13 @@ class FloatingHUD(QWidget):
 
     def __init__(self, config: AetherConfig) -> None:
         super().__init__()
+        self._place_before: tuple[QPoint, QPoint] | None = None  # to return to after a question
         self._drag_pos: QPoint | None = None
         self._state = AgentState.IDLE
         self.screen_area: Area | None = None  # read by the agent's thread
 
+        # Showing a question must not send what the user is typing elsewhere to our buttons
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -161,6 +166,7 @@ class FloatingHUD(QWidget):
         top_row.addWidget(self.orb)
 
         self.title_lbl = QLabel("Aether Pilot")
+        self.title_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self.title_lbl.setStyleSheet("color: #F8FAFC; font-weight: 700; font-size: 12px;")
         top_row.addWidget(self.title_lbl)
 
@@ -259,22 +265,41 @@ class FloatingHUD(QWidget):
 
         # Confirmation banner (hidden unless a risky/click-approval action needs review)
         self.confirm_bar = QWidget()
-        confirm_layout = QHBoxLayout(self.confirm_bar)
-        confirm_layout.setContentsMargins(0, 2, 0, 0)
+        confirm_rows = QVBoxLayout(self.confirm_bar)
+        confirm_rows.setContentsMargins(0, 2, 0, 0)
+        confirm_layout = QHBoxLayout()
+        confirm_rows.addLayout(confirm_layout)
         self.confirm_lbl = QLabel("")
+        # Names come from web pages and other programs: as rich text they could hide themselves
+        self.confirm_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self.confirm_lbl.setWordWrap(True)
         self.confirm_lbl.setStyleSheet("color: #FBBF24; font-size: 12px; font-weight: 600;")
         confirm_layout.addWidget(self.confirm_lbl, stretch=1)
 
-        approve_btn = QPushButton("Allow")
-        approve_btn.setObjectName("ApproveBtn")
-        approve_btn.clicked.connect(lambda: self._resolve_confirm(True))
-        confirm_layout.addWidget(approve_btn)
+        self.approve_btn = QPushButton("Allow")
+        self.approve_btn.setObjectName("ApproveBtn")
+        self.approve_btn.clicked.connect(lambda: self._resolve_confirm(True))
+        # A click must not leave the keyboard here, where Space would answer the next question
+        self.approve_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        confirm_layout.addWidget(self.approve_btn)
+        self._approve_timer = QTimer(self)
+        self._approve_timer.setSingleShot(True)
+        self._approve_timer.setInterval(self.READ_FIRST_MS)
+        self._approve_timer.timeout.connect(lambda: self.approve_btn.setEnabled(True))
 
         deny_btn = QPushButton("Deny")
         deny_btn.setObjectName("StopBtn")
         deny_btn.clicked.connect(lambda: self._resolve_confirm(False))
         confirm_layout.addWidget(deny_btn)
+
+        # The exact command or text, whatever its length
+        self.confirm_text = QPlainTextEdit()
+        self.confirm_text.setObjectName("LogDrawer")
+        self.confirm_text.setReadOnly(True)
+        confirm_rows.addWidget(self.confirm_text)
+        self.confirm_more = QLabel("")
+        self.confirm_more.setObjectName("StatusLabel")
+        confirm_rows.addWidget(self.confirm_more)
 
         self.confirm_bar.setVisible(False)
         layout.addWidget(self.confirm_bar)
@@ -293,6 +318,7 @@ class FloatingHUD(QWidget):
             "Ready — press Ctrl+Shift+Space to toggle, double-Esc to emergency stop."
         )
         self.status_lbl.setObjectName("StatusLabel")
+        self.status_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
@@ -305,7 +331,6 @@ class FloatingHUD(QWidget):
 
     def set_remote_mode(self) -> None:
         """An MCP client gives the orders: keep only what the user needs to watch and stop it."""
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         for widget in (
             self.provider_badge, self.target_badge, self.speed_combo, self.browser_btn,
             self.tts_btn, self.new_btn, self.clear_btn, self.settings_btn,
@@ -344,8 +369,7 @@ class FloatingHUD(QWidget):
             self.command_submitted.emit(text)
 
     def _resolve_confirm(self, allowed: bool) -> None:
-        self.confirm_bar.setVisible(False)
-        self.adjustSize()
+        self._hide_confirmation()
         self.confirm_responded.emit(allowed)
 
     def sync_from_config(self, config: AetherConfig) -> None:
@@ -397,9 +421,8 @@ class FloatingHUD(QWidget):
         self.status_lbl.setText(message)
         if state is not None:
             self._state = state
-            if state != AgentState.WAITING_CONFIRMATION and self.confirm_bar.isVisible():
-                self.confirm_bar.setVisible(False)  # answered, or replaced by a new instruction
-                self.adjustSize()
+            if state != AgentState.WAITING_CONFIRMATION and not self.confirm_bar.isHidden():
+                self._hide_confirmation()  # answered, or replaced by a new instruction
             active = state in (
                 AgentState.RUNNING,
                 AgentState.PAUSED,
@@ -419,27 +442,68 @@ class FloatingHUD(QWidget):
             self.orb.setStyleSheet(f"color: {orb_colors[state]}; font-size: 14px;")
 
     def show_confirmation(self, reason: str) -> None:
-        self.confirm_lbl.setText(f"Review required: {reason}")
+        """Ask for permission. Lines after the first are the exact text it is about."""
+        self.show()  # the user may have hidden it
+        question, _, text = reason.partition("\n")
+        self.confirm_lbl.setText(f"Review required: {question}")
+        self.confirm_text.setPlainText(text)
+        self.confirm_text.setVisible(bool(text))
+        self.confirm_more.setVisible(False)
+        # A second click meant for the previous question must not answer this one
+        self.approve_btn.setEnabled(False)
+        self._approve_timer.start()
+        place = self.pos()
+        if self._place_before is not None and place == self._place_before[1]:
+            place = self._place_before[0]  # this question replaces one that is still shown
         self.confirm_bar.setVisible(True)
-        self.adjustSize()
+        if text:
+            self._fit_confirm_text()
+        self._fit_height()
+        area = self.screen().availableGeometry()  # the whole question must be on the screen
+        self.move(place.x(), max(area.top(), min(place.y(), area.bottom() - self.height())))
+        self._place_before = (place, self.pos())
         self.raise_()  # a window opened since may cover the Allow button
+
+    def open(self) -> None:
+        """Show the window and give it the keyboard, because the user asked for it."""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.input_box.setFocus()
+
+    def _hide_confirmation(self) -> None:
+        self.confirm_bar.setVisible(False)
+        self._fit_height()
+        if self._place_before is not None:
+            before, moved_to = self._place_before
+            self._place_before = None
+            if self.pos() == moved_to:  # unless the user dragged it somewhere else
+                self.move(before)
+
+    def _fit_height(self) -> None:
+        for layout in (self.confirm_bar.layout(), self.card.layout(), self.layout()):
+            layout.invalidate()
+            layout.activate()
+        self.adjustSize()
+
+    def _fit_confirm_text(self) -> None:
+        """Make the box as tall as its text, up to a limit, and say when there is more."""
+        box = self.confirm_text
+        box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # it takes width
+        self._fit_height()
+        lines = round(box.document().size().height())  # counts wrapped lines
+        shown = min(lines, self.MAX_CONFIRM_LINES)
+        around = box.height() - box.viewport().height() + 2 * round(box.document().documentMargin())
+        box.setFixedHeight(shown * box.fontMetrics().lineSpacing() + around)
+        if lines > shown:
+            box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.confirm_more.setText(f"There is more below: scroll to read all {lines} lines.")
+            self.confirm_more.setVisible(True)
 
     # Allow dragging the frameless HUD anywhere on screen
     def _note_area(self) -> None:
         """Keep `screen_area` up to date, in the coordinates that the mouse uses."""
-        if not self.isVisible():
-            self.screen_area = None
-            return
-        geo, screen = self.frameGeometry(), self.screen()
-        if screen is None:
-            return  # for a moment, while a display is being disconnected
-        origin = screen.geometry()
-        scale = 1.0 if sys.platform == "darwin" else screen.devicePixelRatio()
-        left = origin.left() + round((geo.left() - origin.left()) * scale)
-        top = origin.top() + round((geo.top() - origin.top()) * scale)
-        self.screen_area = (
-            left, top, left + round(geo.width() * scale), top + round(geo.height() * scale)
-        )
+        self.screen_area = mouse_rect(self) if self.isVisible() else None
 
     def event(self, event) -> bool:
         handled = super().event(event)

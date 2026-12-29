@@ -33,6 +33,7 @@ from aether_pilot.browser_bridge import (
 )
 from aether_pilot.config import ActionSpeed, AetherConfig
 from aether_pilot.executor import ActionExecutor
+from aether_pilot.focus import FocusedWindow
 from aether_pilot.providers import BaseProvider, StepHistoryItem
 from aether_pilot.safety import RiskLevel, SafetyPolicy
 from aether_pilot.screen import MonitorBounds, ScreenCapture, ScreenFrame
@@ -200,6 +201,7 @@ async def test_agent_executes_native_accessibility_elements_and_blocks_spoofed_l
 
     fake_backend = MagicMock()
     fake_backend.position.return_value = (0, 0)
+    fake_backend.focused_window.return_value = FocusedWindow()
 
     with patch("aether_pilot.agent.capture_accessibility_snapshot", return_value=fake_ax):
         agent = AetherAgent(
@@ -253,6 +255,7 @@ async def test_agent_executes_zero_mouse_hijack_browser_cdp_actions():
     mock_bridge.type_dom = AsyncMock(return_value="Typed 6 chars into browser DOM element")
     mock_bridge.click_dom = AsyncMock(return_value="Clicked DOM element 'Filter Results'")
     mock_bridge.read_page_text = AsyncMock(return_value="Title: Example Shop\nTop laptops...")
+    mock_bridge.describe_selector = AsyncMock(return_value="")
 
     confirmations: list[str] = []
 
@@ -279,6 +282,7 @@ async def test_agent_executes_zero_mouse_hijack_browser_cdp_actions():
 
     fake_mouse_backend = MagicMock()
     fake_mouse_backend.position.return_value = (0, 0)
+    fake_mouse_backend.focused_window.return_value = FocusedWindow()
 
     agent = AetherAgent(
         config=cfg,

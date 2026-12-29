@@ -20,7 +20,7 @@ class GeminiProvider(HttpPlanProvider):
         return PlanRequest(
             url=f"{self.BASE_URL}/{self.model}:generateContent",
             stream_url=f"{self.BASE_URL}/{self.model}:streamGenerateContent",
-            params={"key": self.api_key},
+            headers={"x-goog-api-key": self.api_key},  # an address ends up in logs more easily
             stream_params={"alt": "sse"},
             payload={
                 "system_instruction": {"parts": [{"text": system_prompt}]},

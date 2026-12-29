@@ -18,6 +18,7 @@ from aether_pilot.agent import AetherAgent, AgentEvent, EventKind
 from aether_pilot.android import AndroidInputBackend
 from aether_pilot.config import ActionSpeed, AetherConfig, ProviderName
 from aether_pilot.executor import ActionExecutor
+from aether_pilot.focus import FocusedWindow
 from aether_pilot.providers import (
     BaseProvider,
     GeminiLiveSession,
@@ -124,6 +125,7 @@ async def test_agent_emits_click_preview_coordinates_and_calls_mcp():
 
     fake_backend = MagicMock()
     fake_backend.position.return_value = (0, 0)
+    fake_backend.focused_window.return_value = FocusedWindow()
 
     agent = AetherAgent(
         config=cfg,
