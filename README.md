@@ -72,13 +72,17 @@ aether-pilot --onboarding
 
 ## Use It From Claude or ChatGPT
 
-Aether Pilot can be an MCP server, like the Blender one: you chat in the Claude or ChatGPT desktop app, and it sees and controls your computer through Aether Pilot. No API key is needed; it counts toward your plan there.
+Also works from **Google Antigravity**.
 
-1. In Aether Pilot open **Settings → Claude & ChatGPT** and press **Connect**. (If the setup wizard asks for an API key first, choose **Skip for Now**.) From a terminal: `aether-pilot --connect claude` or `--connect chatgpt`.
-2. Quit Claude or ChatGPT completely, also from the tray, and open it again.
+Aether Pilot can be an MCP server, like the Blender one: you chat in the Claude or ChatGPT desktop app or in Google Antigravity, and it sees and controls your computer through Aether Pilot. No API key is needed; it counts toward your plan there.
+
+1. In Aether Pilot open **Settings → AI Apps** and press **Connect**. (If the setup wizard asks for an API key first, choose **Skip for Now**.) From a terminal: `aether-pilot --connect claude`, `chatgpt` or `antigravity`.
+2. Quit that app completely, also from the tray, and open it again.
 3. Ask for something, e.g. "Use Aether Pilot to open Notepad and write a shopping list".
 
 A small Aether Pilot window appears while it works. Risky actions wait there for you to press **Allow**, which the chat app cannot do for you; without an answer in 45 seconds they are not done. After **Stop** or double-`Esc` nothing runs until you press **Allow again**. Screenshots go to the chat app you connected each time it looks at the screen. Settings apply after the chat app restarts.
+
+Antigravity asks before each tool call as well, unless you allow `aether-pilot/*` in its own settings under Permissions. It also saves each screenshot as a file that its model has to open, so expect an extra step there now and then.
 
 Other MCP clients: run `aether-pilot --mcp` over stdio. If you move the downloaded program, connect it again.
 
@@ -152,8 +156,8 @@ aether_pilot/
 ├── tts.py               # Non-blocking Jarvis voice synthesizer with barge-in cancellation
 ├── android.py           # Hardened Android ADB screen capture & shell-safe touch/text backend
 ├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
-├── mcp_server.py        # MCP server mode: Claude / ChatGPT see and act through the same guardrails
-├── mcp_setup.py         # Adds Aether Pilot to the Claude Desktop & ChatGPT / Codex config files
+├── mcp_server.py        # MCP server mode: Claude / ChatGPT / Antigravity see and act through the same guardrails
+├── mcp_setup.py         # Adds Aether Pilot to the Claude Desktop, ChatGPT / Codex & Antigravity config files
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
 ├── voice.py             # Mic recorder, Live audio with echo cancellation + Local Whisper / Gemini / OpenAI STT
 ├── live.py              # Real-time Gemini Live session: streams screen + mic, speaks, acts, handles interruptions

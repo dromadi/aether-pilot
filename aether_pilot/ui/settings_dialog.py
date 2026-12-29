@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,7 +29,7 @@ from aether_pilot.config import (
     TargetMode,
     TTSBackend,
 )
-from aether_pilot.mcp_setup import SetupError, connect_chatgpt, connect_claude
+from aether_pilot.mcp_setup import APPS, SetupError
 
 
 class SettingsDialog(QDialog):
@@ -213,28 +215,28 @@ class SettingsDialog(QDialog):
 
         tabs.addTab(safe_tab, "Safety && Privacy")
 
-        # --- Tab 5: Claude & ChatGPT ---
+        # --- Tab 5: apps that use this computer through us ---
         apps_tab = QWidget()
         apps_layout = QVBoxLayout(apps_tab)
         intro = QLabel(
-            "Let the Claude or ChatGPT desktop app use this computer through Aether Pilot. It counts "
-            "toward your plan there, so no API key is needed.\n\n"
+            "Let Claude, ChatGPT or Antigravity use this computer through Aether Pilot. It counts "
+            "toward your plan there, so no API key is needed here.\n\n"
             "Screenshots are sent to the app you connect whenever it looks at your screen. Risky "
             "actions still wait for you to press Allow, and Stop or double-Esc always works."
         )
         intro.setWordWrap(True)
         apps_layout.addWidget(intro)
-        self.connect_claude_btn = QPushButton("Connect Claude Desktop")
-        self.connect_claude_btn.clicked.connect(lambda: self._connect("Claude", connect_claude))
-        apps_layout.addWidget(self.connect_claude_btn)
-        self.connect_chatgpt_btn = QPushButton("Connect ChatGPT Desktop")
-        self.connect_chatgpt_btn.clicked.connect(lambda: self._connect("ChatGPT", connect_chatgpt))
-        apps_layout.addWidget(self.connect_chatgpt_btn)
+        self.connect_buttons: list[QPushButton] = []
+        for name, connect in APPS.values():
+            button = QPushButton(f"Connect {name}")
+            button.clicked.connect(partial(self._connect, name, connect))
+            apps_layout.addWidget(button)
+            self.connect_buttons.append(button)
         self.connect_result = QLabel("")
         self.connect_result.setWordWrap(True)
         apps_layout.addWidget(self.connect_result)
         apps_layout.addStretch(1)
-        tabs.addTab(apps_tab, "Claude && ChatGPT")
+        tabs.addTab(apps_tab, "AI Apps")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -243,7 +245,7 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
-    def _connect(self, name: str, connect) -> None:
+    def _connect(self, name: str, connect, _checked: bool = False) -> None:
         try:
             connect()
         except (SetupError, OSError) as exc:

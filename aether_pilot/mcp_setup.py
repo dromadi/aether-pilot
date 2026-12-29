@@ -1,4 +1,4 @@
-"""Adds Aether Pilot to the MCP server lists of Claude Desktop and ChatGPT / Codex."""
+"""Adds Aether Pilot to the MCP server lists of Claude Desktop, ChatGPT / Codex and Antigravity."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, Optional
 
+from aether_pilot.mcp_server import ACT_TOOL, LOOK_TOOL
 from aether_pilot.platform_utils import is_frozen_app
 
 SERVER_NAME = "aether-pilot"
@@ -55,6 +57,14 @@ def codex_config_path() -> Path:
     return Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
 
 
+def antigravity_config_path() -> Optional[Path]:
+    """Shared by the Antigravity app, IDE and CLI; None if none of them was ever opened."""
+    root = Path.home() / ".gemini"  # Gemini CLI uses this folder too, so look inside it
+    if any((root / name).is_dir() for name in ("config", "antigravity", "antigravity-cli")):
+        return root / "config" / "mcp_config.json"
+    return None
+
+
 def _replace(path: Path, text: str) -> None:
     """Write atomically, keeping a copy of what was there before the first change."""
     path = path.resolve()  # keep a symlinked config a symlink
@@ -73,10 +83,8 @@ def _replace(path: Path, text: str) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-def connect_claude() -> list[Path]:
-    paths = claude_config_paths()
-    if not paths:
-        raise SetupError("Claude Desktop was not found. Install it and open it once, then try again.")
+def _add_to_json(paths: list[Path], **defaults: Any) -> list[Path]:
+    """Add our entry to `mcpServers`, keeping what the user set in it (such as disabled tools)."""
     command, args = server_command()
     updates = []
     for path in paths:
@@ -84,13 +92,31 @@ def connect_claude() -> list[Path]:
         try:
             data = json.loads(raw) if raw.strip() else {}
             servers = data.setdefault("mcpServers", {})
-            servers[SERVER_NAME] = {"command": command, "args": args}
+            entry = {**defaults, **servers.get(SERVER_NAME, {}), "command": command, "args": args}
+            entry.pop("disabled", None)  # pressing Connect means that it should work
+            servers[SERVER_NAME] = entry
         except (ValueError, AttributeError, TypeError) as exc:
             raise SetupError(f"{path} is not valid, so it was left unchanged: {exc}") from exc
         updates.append((path, json.dumps(data, indent=2, ensure_ascii=False) + "\n"))
     for path, text in updates:
         _replace(path, text)
     return paths
+
+
+def connect_claude() -> list[Path]:
+    paths = claude_config_paths()
+    if not paths:
+        raise SetupError("Claude Desktop was not found. Install it and open it once, then try again.")
+    return _add_to_json(paths)
+
+
+def connect_antigravity() -> list[Path]:
+    path = antigravity_config_path()
+    if path is None:
+        raise SetupError("Antigravity was not found. Install it and open it once, then try again.")
+    # Otherwise its model has to find and read the tools' descriptions before it can use them
+    ready = {tool: {"eager": True} for tool in (LOOK_TOOL, ACT_TOOL)}
+    return _add_to_json([path], tools=ready)
 
 
 # Our own table as written below. Subtables (e.g. the user's approval settings) are kept.
@@ -142,3 +168,11 @@ def connect_chatgpt() -> list[Path]:
         raise SetupError(f"{path} could not be updated, so it was left unchanged: {exc}") from exc
     _replace(path, text)
     return [path]
+
+
+# What `--connect` accepts: the app's name and how to connect it
+APPS = {
+    "claude": ("Claude", connect_claude),
+    "chatgpt": ("ChatGPT", connect_chatgpt),
+    "antigravity": ("Antigravity", connect_antigravity),
+}

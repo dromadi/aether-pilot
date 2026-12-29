@@ -311,6 +311,72 @@ def test_store_version_of_claude_is_found(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def antigravity(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_setup.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(mcp_setup, "server_command", lambda: (r"C:\Users\Budi\Aether Pilot.exe", ["--mcp"]))
+    return tmp_path / ".gemini" / "config" / "mcp_config.json"
+
+
+def test_antigravity_that_was_never_opened_is_not_set_up(antigravity):
+    (antigravity.parent.parent / "tmp").mkdir(parents=True)  # Gemini CLI alone uses .gemini too
+    with pytest.raises(mcp_setup.SetupError, match="Antigravity was not found"):
+        mcp_setup.connect_antigravity()
+    assert not antigravity.exists()
+
+
+def test_antigravity_setup_makes_the_tools_ready(antigravity):
+    antigravity.parent.mkdir(parents=True)
+    antigravity.write_text("")  # as Antigravity creates it
+    assert mcp_setup.connect_antigravity() == [antigravity]
+    entry = json.loads(antigravity.read_text(encoding="utf-8"))["mcpServers"]["aether-pilot"]
+    assert entry["command"] == r"C:\Users\Budi\Aether Pilot.exe" and entry["args"] == ["--mcp"]
+    assert entry["tools"] == {tool["name"]: {"eager": True} for tool in tool_definitions(False)}
+
+
+def test_antigravity_setup_keeps_what_the_user_chose(antigravity):
+    antigravity.parent.mkdir(parents=True)
+    mine = {"command": "old", "disabled": True, "disabledTools": ["use_computer"], "tools": {}}
+    servers = {"github": {"serverUrl": "https://example.com"}, "aether-pilot": mine}
+    antigravity.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    mcp_setup.connect_antigravity()
+    servers = json.loads(antigravity.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers["github"] == {"serverUrl": "https://example.com"}
+    entry = servers["aether-pilot"]
+    assert entry["disabledTools"] == ["use_computer"] and entry["tools"] == {}
+    assert "disabled" not in entry and entry["command"] != "old"
+
+
+def test_model_is_told_what_to_do_with_a_screenshot_saved_as_a_file():
+    assert all("open that file" in tool["description"] for tool in tool_definitions(False))
+
+
+@pytest.mark.parametrize("name", mcp_setup.APPS)
+def test_connect_command(name, monkeypatch, capsys):
+    from aether_pilot.__main__ import main
+
+    monkeypatch.setitem(mcp_setup.APPS, name, (name, lambda: [Path("settings.file")]))
+    assert main(["--connect", name]) == 0
+    assert "settings.file" in capsys.readouterr().out
+
+
+def test_settings_window_connects_each_app(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from aether_pilot.config import AetherConfig
+    from aether_pilot.ui.settings_dialog import SettingsDialog
+
+    connected = []
+    for key, (name, _) in list(mcp_setup.APPS.items()):
+        monkeypatch.setitem(mcp_setup.APPS, key, (name, lambda name=name: connected.append(name)))
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    dialog = SettingsDialog(AetherConfig())
+    for button in dialog.connect_buttons:
+        button.click()
+        assert connected[-1] in button.text() and connected[-1] in dialog.connect_result.text()
+    assert connected == ["Claude", "ChatGPT", "Antigravity"] and app
+
+
+@pytest.fixture
 def codex(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(mcp_setup, "server_command", lambda: (r"C:\Users\Budi\Aether Pilot.exe", ["--mcp"]))
