@@ -643,7 +643,8 @@ class SafetyPolicy:
                 scene.kind == WindowKind.TERMINAL
                 and keys & _TERMINAL_RUN_KEYS
                 and keys & _MODIFIERS
-                and not _is_system_shortcut(keys)
+                # Where the system does not use Win+Ctrl+M, the terminal gets Ctrl+M
+                and ("ctrl" in keys or not _is_system_shortcut(keys))
             )
         ):
             return ask(f"{why} Press {combo}?")

@@ -244,7 +244,7 @@ async def test_enter_as_a_separate_step_shows_what_it_would_run():
     "keys",
     [
         ["b", "enter"], ["shiftleft", "enter"], ["ctrlright", "m"], ["ctrlleft", "v"], ["alt", "enter"],
-        ["Enter"], ["\n"], ["win", "enter"],
+        ["Enter"], ["\n"], ["win", "enter"], ["win", "ctrl", "m"],
     ],
 )  # fmt: skip
 async def test_enter_cannot_hide_in_a_combination(keys):
