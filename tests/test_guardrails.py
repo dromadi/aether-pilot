@@ -479,6 +479,20 @@ def test_start_menu_opens_programs_but_does_not_run_commands(text, asks):
     assert judge({"type": "press_key", "key": "enter"}, typed).level == wanted
 
 
+@pytest.mark.parametrize("action", [type_text("notepad"), type_text("notepad\n", False)])
+def test_submitting_text_in_an_uncertain_launcher_asks(action):
+    menu = Scene(kind=WindowKind.LAUNCHER, app="SearchHost.exe", unsure=True)
+    verdict = judge(action, menu)
+    assert verdict.level == RiskLevel.CONFIRM
+    assert "notepad" in verdict.reason
+
+
+def test_uncertain_launcher_allows_typing_or_replacing_a_search():
+    menu = Scene(kind=WindowKind.LAUNCHER, app="SearchHost.exe", unsure=True)
+    assert judge(type_text("notepad", False), menu).level == RiskLevel.SAFE
+    assert judge(dict(type_text("notepad"), clear_before=True), menu).level == RiskLevel.SAFE
+
+
 async def test_spotlight_is_recognised_by_its_shortcut(monkeypatch):
     """On macOS the app behind Spotlight stays the active one."""
     monkeypatch.setattr("aether_pilot.actions.sys", SimpleNamespace(platform="darwin"))
