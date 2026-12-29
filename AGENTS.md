@@ -150,6 +150,8 @@ pytest -q
   penyetelan ternyata gagal di suara lain, jadi selalu uji pada suara yang belum pernah dipakai.
 - **Satu profil browser hanya bisa dibuka sekali.** Membukanya lagi di port lain hanya menitipkan
   halaman ke jendela lama. Karena itu port-nya dicatat di folder profil (`browser_bridge.py`).
+- **PyInstaller hanya memperingatkan** kalau modul gagal dibuka di mesin pembuat, misalnya karena tidak
+  ada layar, lalu modulnya hilang dari aplikasi. Sebutkan di `packaging/build_binary.py`.
 - **Python 3.10** masih didukung, jadi `tomllib` tidak selalu ada.
 
 ## Git dan rilis
@@ -164,8 +166,10 @@ pytest -q
 
 Bagian ini cepat basi. Periksa PR, rilis, dan `git log` sebelum memakainya, lalu perbarui.
 
-- Versi di `main`: **v2.2.0**. Isinya PR #2 sampai #6: perbaikan bug, mode Live baru, server MCP dan
+- Rilis publik terakhir: **v2.2.0**. Isinya PR #2 sampai #6: perbaikan bug, mode Live baru, server MCP dan
   tombol Connect, perbaikan keamanan, dan bertindak selagi model menulis.
+- Sudah di `main`, menunggu rilis **v2.2.1**: izin di pencarian aplikasi (PR #9) dan Esc dua kali di
+  aplikasi Linux (PR #10). Jangan terbitkan v2.2.1 sebelum pemilik memintanya.
 - **v2.1.0 masih punya celah keamanan** yang ditutup PR #6. Sarankan pemakainya memperbarui.
 - Workflow Release menjalankan `.exe` hasil build: membuka browser, mengetik, dan mengeklik dengan
   mouse sungguhan di Windows dan Linux.

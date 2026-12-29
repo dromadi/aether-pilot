@@ -627,11 +627,17 @@ class SafetyPolicy:
                 return ""
             if runs_lines and not isinstance(action, BrowserTypeAction):
                 return ask(f"{why} Type this and press Enter?", visible_text(text))
-            if getattr(action, "clear_before", False) and scene.kind == WindowKind.LAUNCHER:
+            clears_launcher = scene.kind == WindowKind.LAUNCHER and getattr(action, "clear_before", False)
+            if clears_launcher:
                 lines = ()
             # The new text may also have replaced what was there
             if is_command(text) or any(is_command(line + text) for line in lines):
                 return ask("This looks like a command. Type it and press Enter?", visible_text(text))
+            if scene.kind == WindowKind.LAUNCHER and scene.unsure and not clears_launcher:
+                return ask(
+                    f"Type this and press Enter in {app}? Something else may already be typed there.",
+                    visible_text(text),
+                )
             return ""
 
         if not keys:
