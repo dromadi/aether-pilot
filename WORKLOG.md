@@ -14,6 +14,17 @@ Letakkan tugas terbaru di atas. Pertahankan catatan agen lain.
 
 ## Riwayat
 
+### 2026-12-29 — Tampilan ringkas — Claude Code — rancangan di cabang kerja, menunggu penilaian pemilik
+
+- **Tindakan dan alasan** — Pemilik membandingkan jendela kita dengan kartu kecil aplikasi pesaing.
+  Bilah 920 piksel diganti kartu 460 piksel: kotak perintah, jawaban yang besar, dan satu tombol
+  menu. Stop, Mute dan End Live tidak pernah masuk menu. Aturan keamanan tidak berubah. Letaknya
+  tetap di bawah tengah supaya tidak menutupi tab dan alamat browser, yang juga dipakai agen.
+- **Verifikasi** — Ruff dan seluruh tes lulus di Linux. Jendela dicoba dengan mouse sungguhan di layar
+  virtual. Belum dilihat di Windows dan macOS.
+- **Sisa pekerjaan** — Menunggu penilaian pemilik. Uji Antigravity di Windows juga masih berjalan:
+  pemasangan berhasil, tetapi percakapan di proyek awan tidak bisa memakai alat di komputer.
+
 ### 2026-12-29 — Izin pencarian aplikasi — Codex — PR #9 sudah di `main`
 
 - **Tindakan dan alasan** — Mengonfirmasi status PR #9 setelah peninjauan. Isi commit

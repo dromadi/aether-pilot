@@ -59,13 +59,13 @@ aether-pilot --onboarding
 
 - **5 Pluggable AI Brains:** **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, and **100% Offline Ollama** (`qwen2.5vl:7b`, `llama3.2-vision`).
 - **Two-Way Voice (STT + Jarvis TTS) & Mid-Task Steering:** Speak via **Local Offline Whisper**, **Gemini Audio**, or **OpenAI Whisper**; hear concise **Jarvis Voice Replies** (`--tts system`) with instant barge-in cancellation.
-- **Live Mode (real time, Gemini API key):** press **Live** and just talk. The model watches your screen, hears you, answers aloud and acts, and stops at once when you interrupt. Your screen and microphone are streamed to Google while it is on. You can talk over it without headphones: its own voice is removed from the microphone signal.
+- **Live Mode (real time, Gemini API key):** press **•••**, then **Live**, and just talk. The model watches your screen, hears you, answers aloud and acts, and stops at once when you interrupt. Your screen and microphone are streamed to Google while it is on. You can talk over it without headphones: its own voice is removed from the microphone signal.
 - **Hands-Free Mic:** press **Mic**, say one command, and it is sent when you stop talking. Works with the installers, no Python needed.
 - **Acts While the AI Is Still Writing:** the first action starts as soon as it is written, whole forms are filled in one step, and the next look waits until the screen is still instead of a fixed pause.
 - **Three Speeds:** **Balanced** lets the AI think fully at the start and after a problem, and briefly while things go smoothly. **Fast** always asks for brief thinking (quicker, but may be less accurate on hard tasks), **Deliberate** never does.
 - **Works From Claude and ChatGPT:** let the Claude or ChatGPT desktop app drive your computer through Aether Pilot, using your plan there instead of an API key. See [below](#use-it-from-claude-or-chatgpt).
 - **Desktop + Android ADB Pilot + MCP Bridge:** Drive desktop apps, Android phones (`--android`), and stdio **Model Context Protocol** tools.
-- **Transparent Overlay, System Tray & Live Telemetry HUD:** Click ripples, drag trajectory arrows, amber **Click Approval target crosshairs**, 1-click **Browser** launcher, and collapsible Live Activity & Latency Drawer.
+- **Transparent Overlay, System Tray & Small Floating Card:** Ask, read the answer and stop from one small window; everything else is behind **•••**. Click ripples, drag trajectory arrows, amber **Click Approval target crosshairs**, 1-click **Browser** launcher, and collapsible Live Activity & Latency Drawer.
 - **Hardened Security (`0600` Config & Redacted Audit Log):** Atomic owner-only permissions, child process API-key scrubbing, ADB shell sanitization, URL scheme guards (`javascript:`/`file:` blocked), Windows `CREATE_NO_WINDOW` subprocess hardening, Double-`Esc` stop, and Mouse Takeover auto-pause.
 
 ---
@@ -76,7 +76,7 @@ Also works from **Google Antigravity**.
 
 Aether Pilot can be an MCP server, like the Blender one: you chat in the Claude or ChatGPT desktop app or in Google Antigravity, and it sees and controls your computer through Aether Pilot. No API key is needed; it counts toward your plan there.
 
-1. In Aether Pilot open **Settings → AI Apps** and press **Connect**. (If the setup wizard asks for an API key first, choose **Skip for Now**.) From a terminal: `aether-pilot --connect claude`, `chatgpt` or `antigravity`.
+1. In Aether Pilot open **••• → Settings → AI Apps** and press **Connect**. (If the setup wizard asks for an API key first, choose **Skip for Now**.) From a terminal: `aether-pilot --connect claude`, `chatgpt` or `antigravity`.
 2. Quit that app completely, also from the tray, and open it again.
 3. Ask for something, e.g. "Use Aether Pilot to open Notepad and write a shopping list".
 
@@ -116,7 +116,7 @@ pip install -e ".[all]"
 # 1. Audit system readiness, Accessibility backend & Browser CDP
 aether-pilot --doctor
 
-# 2. Launch Floating Jarvis HUD (click "Browser" on HUD for 1-click CDP DOM control!)
+# 2. Launch Floating Jarvis HUD (press "•••", then "Browser", for 1-click CDP DOM control!)
 aether-pilot --tts system
 
 # 3. Launch CDP Browser + run a web automation task with zero mouse hijack

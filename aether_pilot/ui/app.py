@@ -10,7 +10,7 @@ import time
 from typing import Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon
 
 from aether_pilot.accessibility import warm_up_accessibility
@@ -21,7 +21,7 @@ from aether_pilot.executor import ActionExecutor
 from aether_pilot.mcp_server import McpServer, RemoteControl
 from aether_pilot.safety import DoubleEscDetector
 from aether_pilot.screen import MonitorBounds
-from aether_pilot.ui.hud import FloatingHUD
+from aether_pilot.ui.hud import FloatingHUD, orb_pixmap
 from aether_pilot.ui.onboarding import OnboardingWizard
 from aether_pilot.ui.overlay import ScreenOverlay
 from aether_pilot.ui.settings_dialog import SettingsDialog
@@ -50,17 +50,7 @@ class _QtBridge(QObject):
 
 
 def _create_orb_icon() -> QIcon:
-    pix = QPixmap(64, 64)
-    pix.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(15, 23, 42, 230))
-    painter.drawEllipse(4, 4, 56, 56)
-    painter.setBrush(QColor("#38BDF8"))
-    painter.drawEllipse(16, 16, 32, 32)
-    painter.end()
-    return QIcon(pix)
+    return QIcon(orb_pixmap("#38BDF8", 64))
 
 
 class AetherDesktopApp:
@@ -98,6 +88,7 @@ class AetherDesktopApp:
         self._confirm_future: Optional[asyncio.Future] = None
         self._stop_count = 0  # lets Stop also cancel a run that has not begun yet
         self._live_active = False
+        self._told_where = False
         self._dialog: Optional[QDialog] = None  # the open Settings or Setup Wizard
 
         executor = ActionExecutor(
@@ -173,6 +164,7 @@ class AetherDesktopApp:
         self.hud.pause_toggled.connect(self._on_pause_toggled)
         self.hud.clear_overlay_clicked.connect(self.overlay.clear_annotations)
         self.hud.settings_clicked.connect(self._open_settings)
+        self.hud.close_clicked.connect(self._on_close_clicked)
         self.hud.speed_changed.connect(self._on_speed_changed)
         self.hud.confirm_responded.connect(self._on_confirm_responded)
         self.hud.allow_again_clicked.connect(self._on_allow_again)
@@ -286,11 +278,11 @@ class AetherDesktopApp:
         else:
             # The rest of a question is the text it is about, which the HUD shows in full
             shown = event.message.split("\n", 1)[0] if event.kind == EventKind.CONFIRM_REQUEST else event.message
-            self.hud.set_status(f"{prefix}{shown}", event.state)
+            self.hud.set_status(shown, event.state)  # step and timing are in the log
 
         if self.remote is not None:
             stopped = self.remote.is_stopped
-            self.hud.allow_again_btn.setVisible(stopped)
+            self.hud.set_allow_again(stopped)
             if stopped:
                 self.hud.set_status(f"Stopped. {self.remote.client_name} can do nothing until you allow it.")
             elif event.state == AgentState.IDLE:
@@ -536,6 +528,19 @@ class AetherDesktopApp:
             self.hud.hide()
         else:
             self.hud.open()
+
+    def _on_close_clicked(self) -> None:
+        if self.tray is None:
+            self.qt_app.quit()  # there would be no way to bring the window back
+            return
+        self.hud.hide()
+        if not self._told_where:
+            self._told_where = True
+            self.tray.showMessage(
+                "Aether Pilot is still running",
+                "Click its icon near the clock to open it again, or right-click it to quit.",
+                self.icon,
+            )
 
     def shutdown(self) -> None:
         """Cleanly stop recording, hotkey listeners, MCP servers, HTTP clients, and event loop."""
