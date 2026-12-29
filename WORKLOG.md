@@ -14,6 +14,14 @@ Letakkan tugas terbaru di atas. Pertahankan catatan agen lain.
 
 ## Riwayat
 
+### 2026-12-29 — Konsistensi izin masukan — Codex — siap ditinjau
+
+- **Tindakan dan alasan** — Menyamakan pemeriksaan izin di pencarian aplikasi.
+  Menyiapkan formulir tes Chromium tanpa URL data agar tetap berjalan di browser terkelola.
+- **Verifikasi** — Satu kasus regresi gagal di `8f66b74` sebelum perbaikan. Setelahnya,
+  Ruff dan kompilasi lulus, 451 tes Linux lulus termasuk Chromium, 3 khusus Windows dilewati.
+- **Sisa pekerjaan** — Tinjau PR dan periksa hasil CI lintas sistem.
+
 ### 2026-12-29 — Perbaikan keamanan dan bug, PR #4 sampai #7 — Claude Code — di `main`
 
 - **Tindakan dan alasan** — Menutup celah pada pengaman dan memeriksa dua laporan audit dari agen

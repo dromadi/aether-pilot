@@ -709,12 +709,12 @@ async def test_browser_that_cannot_be_controlled_is_reported_soon(browser_on_por
 @pytest.mark.skipif(not shutil.which("chromium"), reason="needs a chromium binary")
 async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
     page = (
-        "data:text/html,<form onsubmit='n++;return false'><input id=a></form><script>n=0;"
+        "<form onsubmit='n++;return false'><input id=a></form><script>n=0;"
         "a.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();n++}}</script>"
     )
     proc = subprocess.Popen(
         ["chromium", "--headless", "--no-sandbox", "--remote-debugging-port=9377",
-         f"--user-data-dir={tmp_path}", page],
+         f"--user-data-dir={tmp_path}", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -723,6 +723,8 @@ async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
         while not await bridge.probe_active_page_ws(timeout=2):
             assert time.monotonic() < deadline, "chromium did not start"
             await asyncio.sleep(0.2)
+        # Managed Chromium may block data: URLs. Load the same form in the blank test tab.
+        await bridge._eval_js(f"document.open(); document.write({json.dumps(page)}); document.close()")
         while not await bridge._eval_js("document.readyState == 'complete' && !!window.a"):
             assert time.monotonic() < deadline, "page did not load"
             await asyncio.sleep(0.1)
