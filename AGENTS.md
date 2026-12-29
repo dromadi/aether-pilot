@@ -21,7 +21,7 @@ Ada tiga cara menjalankannya:
 |---|---|---|
 | Aplikasi biasa | Gemini, OpenAI, Anthropic, OpenRouter, atau Ollama | Ya, kecuali Ollama |
 | Tombol **Live** | Gemini Live, suara dan layar langsung | Ya, Gemini |
-| Server MCP (`--mcp`) | Aplikasi desktop Claude atau ChatGPT | Tidak |
+| Server MCP (`--mcp`) | Aplikasi desktop Claude atau ChatGPT, atau Antigravity | Tidak |
 
 Langganan Claude, ChatGPT, atau Gemini **bukan** API key. Orang yang hanya punya langganan
 memakai cara ketiga.
@@ -103,6 +103,9 @@ pytest -q
 ## Jebakan yang sudah pernah terjadi
 
 - **Mode MCP:** stdout hanya untuk pesan protokol. Satu `print` saja memutus sambungan.
+- **Antigravity** tidak memperlihatkan gambar dari alat ke modelnya, hanya lokasi berkasnya. Karena
+  itu deskripsi alat menyuruh model membuka berkas itu. Alat kita juga harus `eager` di
+  `mcp_config.json`; kalau tidak, model harus mencari penjelasannya dulu.
 - **`pyautogui`** diimpor lewat `platform_utils.import_pyautogui()`. Di Linux tanpa `tkinter`,
   impor biasa mematikan agen tanpa pesan.
 - **`asyncio.Event`** tidak aman dari thread lain. Dari UI, pakai `agent._on_loop(...)`.

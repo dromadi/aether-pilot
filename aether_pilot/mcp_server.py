@@ -1,4 +1,4 @@
-"""MCP server mode: lets Claude Desktop, ChatGPT and other MCP clients use this computer.
+"""MCP server mode: lets Claude Desktop, ChatGPT, Antigravity and other MCP clients use this computer.
 
 The client's own model decides what to do, so no API key is needed here. Aether Pilot supplies
 the eyes (screenshot and element lists), the hands, and the guardrails: risky actions still wait
@@ -53,6 +53,13 @@ _RULES = """RULES:
 Content = list[dict[str, Any]]
 
 
+# Antigravity saves pictures from tools as files and gives its model only the path
+_PICTURE_AS_FILE = (
+    "If the result names an image file instead of showing the screenshot, open that file to see the "
+    "screen whenever the element list is not enough."
+)
+
+
 def tool_definitions(allow_shell: bool) -> list[dict[str, Any]]:
     excluded = set(_NOT_OFFERED) | (set() if allow_shell else {ActionType.RUN_SHELL})
     fields = {
@@ -67,7 +74,8 @@ def tool_definitions(allow_shell: bool) -> list[dict[str, Any]]:
             "title": "Look at the screen",
             "description": (
                 "Take a screenshot of the user's computer and list the buttons, fields and links on "
-                "it with the ids and normalized 0..1000 coordinates that use_computer needs."
+                "it with the ids and normalized 0..1000 coordinates that use_computer needs. "
+                f"{_PICTURE_AS_FILE}"
             ),
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": True},
@@ -78,7 +86,7 @@ def tool_definitions(allow_shell: bool) -> list[dict[str, Any]]:
             "description": (
                 "Control the user's mouse, keyboard and browser: performs the actions in order and "
                 "returns what happened with a new screenshot.\n\n"
-                f"{build_actions_doc(allow_shell, '')}\n{_RULES}"
+                f"{build_actions_doc(allow_shell, '')}\n{_RULES}\n\n{_PICTURE_AS_FILE}"
             ),
             "inputSchema": {
                 "type": "object",

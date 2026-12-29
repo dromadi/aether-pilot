@@ -119,12 +119,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mcp",
         action="store_true",
-        help="Serve this computer to an MCP client such as Claude Desktop or ChatGPT (started by the client).",
+        help="Serve this computer to an MCP client such as Claude Desktop, ChatGPT or Antigravity (started by the client).",
     )
     parser.add_argument(
         "--connect",
-        choices=["claude", "chatgpt"],
-        help="Add Aether Pilot to Claude Desktop or the ChatGPT desktop app and exit.",
+        choices=["claude", "chatgpt", "antigravity"],
+        help="Add Aether Pilot to Claude Desktop, the ChatGPT desktop app or Antigravity and exit.",
     )
     parser.add_argument(
         "--no-ocr",
@@ -219,10 +219,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.connect:
-        from aether_pilot.mcp_setup import SetupError, connect_chatgpt, connect_claude
+        from aether_pilot.mcp_setup import APPS, SetupError
 
         try:
-            paths = connect_claude() if args.connect == "claude" else connect_chatgpt()
+            paths = APPS[args.connect][1]()
         except (SetupError, OSError) as exc:
             print(exc)
             return 1
