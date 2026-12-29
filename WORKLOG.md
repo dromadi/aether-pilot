@@ -1,0 +1,49 @@
+# Catatan kerja Aether Pilot
+
+Baca [aturan agen](AGENTS.md) sebelum menulis. Catatan ini publik.
+Letakkan tugas terbaru di atas. Pertahankan catatan agen lain.
+
+## Templat
+
+```md
+### YYYY-MM-DD — Tugas — agen atau peran — status
+- Tindakan dan alasan — Apa yang berubah dan mengapa?
+- Verifikasi — Apa yang lulus, gagal, dilewati atau belum diuji?
+- Sisa pekerjaan — Apa yang perlu dilanjutkan dan oleh siapa?
+```
+
+## Riwayat
+
+### 2026-12-29 — Perbaikan keamanan dan bug, PR #4 sampai #7 — Claude Code — di `main`
+
+- **Tindakan dan alasan** — Menutup celah pada pengaman dan memeriksa dua laporan audit dari agen
+  lain; yang terbukti diperbaiki (PR #6). Menambah tindakan selagi model menulis dan Live tanpa
+  headphone (PR #4), serta tombol Connect Antigravity (PR #5). Menaikkan versi ke 2.2.0 (PR #7).
+- **Verifikasi** — Semua tes lulus di Windows, Linux dan macOS lewat CI. Uji browser, Live dan MCP
+  memakai model tiruan lulus di Linux. Pembuatan aplikasi untuk ketiga sistem berhasil.
+- **Sisa pekerjaan** — Belum diuji: model dan API key asli, Gemini Live asli, mikrofon, aplikasi
+  Claude dan ChatGPT asli, serta ponsel Android sungguhan. Status rilis: lihat halaman Releases.
+
+### 2026-12-29 — Panduan catatan publik — Codex — siap ditinjau
+
+- **Tindakan dan alasan** — Meringkas aturan dan templat agar mudah dibaca serta melindungi
+  informasi pribadi. Memisahkan dokumentasi dari perubahan aplikasi dan rilis.
+- **Verifikasi** — Tautan, isi publik, Ruff dan penggabungan dengan PR #7 di `a8e54ab` diperiksa.
+- **Sisa pekerjaan** — Belum di-push karena syarat tes sebelum commit. Peninjau dapat
+  menambahkan catatannya sendiri. Dokumentasi tidak menghalangi rilis.
+
+### 2026-12-29 — Dokumentasi lintas agen — Codex — draf awal
+
+- **Tindakan dan alasan** — Menambahkan aturan bersama agar agen berikutnya tahu pekerjaan sebelumnya.
+- **Verifikasi** — Tautan dan format Markdown diperiksa. Tidak ada perubahan aplikasi pada tugas ini.
+- **Sisa pekerjaan** — Templat awal diringkas pada entri di atas.
+
+### 2026-12-29 — Lingkungan pengembangan Linux — Codex — diuji lokal
+
+- **Tindakan dan alasan** — Menyiapkan Python 3.12, GCC, PortAudio dan layar virtual untuk
+  pengujian tanpa perangkat fisik. Menyimpan draf instalasi dan startup cloud.
+- **Verifikasi** — Pemeriksaan sistem, Ruff, kompilasi, jendela awal dan MCP berhasil.
+  Pada salinan kerja dengan perubahan lokal terpisah, 449 tes lulus, 3 khusus Windows
+  dilewati dan 1 gagal karena kebijakan Chromium. Uji HTTP lokal terpisah lulus.
+- **Sisa pekerjaan** — Ulangi tes Chromium di lingkungan yang mendukung halaman uji.
+  Model berbayar dan perangkat fisik belum diuji.
