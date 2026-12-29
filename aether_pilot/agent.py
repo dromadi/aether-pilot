@@ -143,6 +143,7 @@ class AetherAgent:
         self._provider = provider
         self.screen = screen or self._build_screen(config)
         self.executor = executor or self._build_executor(config)
+        self.executor.interrupted = lambda: self.interrupted
         self.mcp_manager = mcp_manager or MCPManager(config.mcp_servers)
         self.browser_bridge = browser_bridge or BrowserCDPBridge(
             host=config.cdp_host,
@@ -175,6 +176,7 @@ class AetherAgent:
         self.own_windows = OwnWindows()
         self.typed = TypedLines()
         self._keys_go_to: tuple[Hashable, WindowKind] = (None, WindowKind.UNKNOWN)
+        self._attempt: Optional[PilotAction] = None
         self._pending_question: Optional[tuple[str, str]] = None  # (goal, question)
         self._retired: list[Callable[[], Awaitable[None]]] = []
         self.live: Optional[LiveRunner] = None  # set while a live session runs
@@ -245,7 +247,7 @@ class AetherAgent:
         self._stop_event.clear()
         self._interrupt_event.clear()
         self._resume_event.set()
-        self.typed.reset()
+        self.typed.new_task()
         self.executor.reset_takeover()
         await self._close_retired()
         if self._pending_question is not None:
@@ -485,7 +487,7 @@ class AetherAgent:
         elif isinstance(action, (BrowserClickAction, BrowserTypeAction)) and action.dom_id is not None:
             dom_el = dom_snap.get(action.dom_id)
             if dom_el is not None:
-                return f"{dom_el.label} {dom_el.href}".strip()
+                return f"{dom_el.label}\n{dom_el.href}".strip()
         elif isinstance(
             action, (ClickAction, DoubleClickAction, RightClickAction, LongPressAction)
         ):
@@ -503,6 +505,29 @@ class AetherAgent:
         if isinstance(action, (ClickAction, DoubleClickAction, RightClickAction, LongPressAction)):
             return action.x, action.y
         return None
+
+    @staticmethod
+    def _name_at(target: tuple[int, int], snapshot: UIElementSnapshot) -> Optional[str]:
+        element = snapshot.element_at(*target)
+        return element.name if element is not None else None
+
+    async def _names_of(
+        self,
+        action: PilotAction,
+        ui_snap: UIElementSnapshot,
+        dom_snap: DOMSnapshot,
+        current_ui: UIElementSnapshot,
+    ) -> str:
+        """The real names of what this would press or fill in, one per line."""
+        names = self._resolve_ground_truth_label(action, ui_snap, dom_snap, current_ui).splitlines()
+        if isinstance(action, (BrowserClickAction, BrowserTypeAction)):
+            # The page may have changed this element since it was listed
+            selector = action.selector
+            if action.dom_id is not None:
+                selector = f'[data-aether-id="{action.dom_id}"]'
+            if selector:
+                names += (await self.browser_bridge.describe_selector(selector)).splitlines()
+        return "\n".join(dict.fromkeys(name for name in names if name))
 
     async def _read_scene(
         self,
@@ -595,7 +620,7 @@ class AetherAgent:
         now = self.safety.evaluate(action, label, self._scene_in(focus))
         if now.level == RiskLevel.SAFE or (approved is not None and now.reason == approved.reason):
             return True
-        self.typed.doubt(*self._keyboard(focus))  # part of the text may be there
+        self.typed.doubt(action, *self._keyboard(focus))  # part of the text may be there
         return False
 
     async def _follow_keys(self, action: PilotAction) -> None:
@@ -685,12 +710,11 @@ class AetherAgent:
                         asyncio.sleep(self.config.speed_profile()["post_delay"])
                     )
                 newest = await self._capture_ax(frame)
-                before, after = current_ui.element_at(*target), newest.element_at(*target)
                 by_id = isinstance(action, (ClickElementAction, TypeElementAction))
                 if (
                     current_ui.elements
                     and (by_id or performed_ui_mutation)
-                    and (before and before.name) != (after and after.name)
+                    and self._name_at(target, current_ui) != self._name_at(target, newest)
                 ):
                     last_observation = (
                         "The screen changed before this action, so it and the rest were skipped. "
@@ -704,20 +728,7 @@ class AetherAgent:
                 if self.interrupted:
                     continue
 
-            resolved_label = self._resolve_ground_truth_label(action, ui_snap, dom_snap, current_ui)
-            if (
-                isinstance(action, (BrowserClickAction, BrowserTypeAction))
-                and action.dom_id is None
-                and action.selector
-            ):
-                resolved_label = await self.browser_bridge.describe_selector(action.selector)
-            elif live and isinstance(action, (BrowserClickAction, BrowserTypeAction)):
-                # The page may have relabelled this element since it was listed
-                now = await self.browser_bridge.describe_selector(
-                    f'[data-aether-id="{action.dom_id}"]'
-                )
-                if now not in resolved_label:
-                    resolved_label = f"{resolved_label}\n{now}".strip()
+            resolved_label = await self._names_of(action, ui_snap, dom_snap, current_ui)
             scene = await self._read_scene(action, frame, ui_snap, dom_snap, current_ui, stale)
             verdict = self.safety.evaluate(action, resolved_label=resolved_label, scene=scene)
             approved: Optional[SafetyVerdict] = None
@@ -796,12 +807,21 @@ class AetherAgent:
                 # Reaching for the Allow button moved the mouse; that is not a takeover
                 self.executor.reset_takeover()
                 approved = verdict
-                if pressed_keys(action) or enters_text(action):
+                if self.config.target_mode != TargetMode.ANDROID:
                     await asyncio.to_thread(give_back, asked_in)
-                # The answer is about what the user saw. Windows may have moved since.
+                # The answer is about what the user saw, which may be gone by now
+                names = await self._names_of(action, ui_snap, dom_snap, current_ui)
+                changed = names != resolved_label
+                if target is not None and self.config.enable_accessibility_tree:
+                    newest = await self._capture_ax(frame)
+                    if newest.elements and current_ui.elements:
+                        changed = changed or self._name_at(target, current_ui) != self._name_at(
+                            target, newest
+                        )
+                        current_ui = newest
                 scene = await self._read_scene(action, frame, ui_snap, dom_snap, current_ui, stale)
                 now = self.safety.evaluate(action, resolved_label=resolved_label, scene=scene)
-                if now.level != RiskLevel.SAFE and now.reason != verdict.reason:
+                if changed or (now.level != RiskLevel.SAFE and now.reason != verdict.reason):
                     last_observation = (
                         "The screen changed while the user was deciding, so nothing was done. "
                         f"Look at the screen again. ({now.reason})"
@@ -810,6 +830,7 @@ class AetherAgent:
                     self.emit(EventKind.ERROR, last_observation, step=step)
                     break
 
+            self._attempt = action
             self.executor.may_submit = partial(self._allowed_there, action, resolved_label, approved)
 
             # --- A. Direct Browser CDP DOM Execution ---
@@ -875,6 +896,7 @@ class AetherAgent:
                         self.executor.execute, concrete, frame.monitor
                     )
                 except UserTakeoverError as exc:
+                    self.typed.doubt(self._attempt, *self._keys_go_to)
                     self.pause(str(exc))
                     await self._resume_event.wait()
                     break
@@ -910,6 +932,7 @@ class AetherAgent:
                             frame.monitor,
                         )
                 except UserTakeoverError as exc:
+                    self.typed.doubt(self._attempt, *self._keys_go_to)
                     self.pause(str(exc))
                     await self._resume_event.wait()
                     break
@@ -928,9 +951,11 @@ class AetherAgent:
             # --- C. Async MCP Tool Execution ---
             if isinstance(action, CallMCPAction):
                 try:
-                    mcp_out = await self.mcp_manager.call(
-                        action.server, action.tool, action.arguments
+                    mcp_out = await self.unless_interrupted(
+                        self.mcp_manager.call(action.server, action.tool, action.arguments)
                     )
+                    if mcp_out is None:
+                        continue
                     last_observation = mcp_out[:500]
                     msg = f"Called MCP {action.server}.{action.tool}"
                     step_summaries.append(msg)
@@ -952,6 +977,7 @@ class AetherAgent:
                 else:
                     outcome = await running
             except UserTakeoverError as exc:
+                self.typed.doubt(self._attempt, *self._keys_go_to)
                 self.pause(str(exc))
                 await self._resume_event.wait()
                 break
@@ -1000,7 +1026,7 @@ class AetherAgent:
         self, outcome: ExecutionOutcome, step: int, summaries: list[str]
     ) -> str:
         """The rest of the plan counted on this action, so the model has to plan again."""
-        self.typed.doubt(*self._keys_go_to)
+        self.typed.doubt(self._attempt, *self._keys_go_to)
         summaries.append(outcome.message)
         self.audit.log("action_failed", step=step, message=outcome.message)
         self.emit(EventKind.ERROR, outcome.message, step=step)

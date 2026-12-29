@@ -707,7 +707,8 @@ class MouseTakeoverDetector:
 
     def check_takeover(self, current_x: int, current_y: int) -> bool:
         """Return True if the physical cursor moved beyond threshold_px from expected."""
-        if self._expected_pos is None:
+        if self._expected_pos is None:  # an agent that only types does not move it itself
+            self.record_agent_position(current_x, current_y)
             return False
         dx = current_x - self._expected_pos[0]
         dy = current_y - self._expected_pos[1]

@@ -253,6 +253,7 @@ async def test_agent_executes_zero_mouse_hijack_browser_cdp_actions():
     mock_bridge.type_dom = AsyncMock(return_value="Typed 6 chars into browser DOM element")
     mock_bridge.click_dom = AsyncMock(return_value="Clicked DOM element 'Filter Results'")
     mock_bridge.read_page_text = AsyncMock(return_value="Title: Example Shop\nTop laptops...")
+    mock_bridge.describe_selector = AsyncMock(return_value="")
 
     confirmations: list[str] = []
 

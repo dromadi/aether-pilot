@@ -146,28 +146,38 @@ class MCPStdioClient:
             payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
             self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
             await self._proc.stdin.drain()
+            try:
+                return await self._answer_to(req_id, method)
+            except asyncio.CancelledError:  # the user pressed Stop
+                if self._proc is not None and self._proc.stdin is not None:
+                    note = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                            "params": {"requestId": req_id}}  # fmt: skip
+                    self._proc.stdin.write((json.dumps(note) + "\n").encode("utf-8"))
+                raise
 
-            while True:
-                try:
-                    line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=20.0)
-                except asyncio.TimeoutError as exc:
-                    raise MCPError(
-                        f"Timed out waiting for MCP server '{self.config.name}' ({method})."
-                    ) from exc
-                if not line:
-                    raise MCPError(f"MCP server '{self.config.name}' closed stdout unexpectedly.")
-                try:
-                    msg = json.loads(line.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(msg, dict) and "method" in msg:
-                    await self._answer_server(msg)
-                    continue
-                if not isinstance(msg, dict) or msg.get("id") != req_id:
-                    continue
-                if "error" in msg:
-                    raise MCPError(f"MCP error from '{self.config.name}': {msg['error']}")
-                return msg.get("result")
+    async def _answer_to(self, req_id: int, method: str) -> Any:
+        assert self._proc is not None and self._proc.stdout is not None
+        while True:
+            try:
+                line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=20.0)
+            except asyncio.TimeoutError as exc:
+                raise MCPError(
+                    f"Timed out waiting for MCP server '{self.config.name}' ({method})."
+                ) from exc
+            if not line:
+                raise MCPError(f"MCP server '{self.config.name}' closed stdout unexpectedly.")
+            try:
+                msg = json.loads(line.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(msg, dict) and "method" in msg:
+                await self._answer_server(msg)
+                continue
+            if not isinstance(msg, dict) or msg.get("id") != req_id:
+                continue
+            if "error" in msg:
+                raise MCPError(f"MCP error from '{self.config.name}': {msg['error']}")
+            return msg.get("result")
 
 
 class MCPManager:

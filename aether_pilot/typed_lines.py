@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Hashable
 from dataclasses import dataclass, field
+from typing import Optional
 
 from aether_pilot.actions import (
     BrowserTypeAction,
@@ -82,6 +83,11 @@ def moves_keyboard(action: PilotAction) -> bool:
     return isinstance(action, (*_POINTER, TypeElementAction))
 
 
+def is_pasted(text: str) -> bool:
+    """Whether typing this on the desktop goes through the clipboard."""
+    return not text.isascii() or "\n" in text
+
+
 def submits(text: str) -> bool:
     return bool(_SUBMITTING_TEXT.search(text))
 
@@ -109,9 +115,11 @@ class TypedLines:
         self.launcher_open = False
         self._lines: dict[Hashable, Line] = {}
 
-    def reset(self) -> None:
+    def new_task(self) -> None:
+        """The user may have used the computer meanwhile."""
         self.launcher_open = False
-        self._lines.clear()
+        for line in self._lines.values():
+            line.unsure = True
 
     def _key(self, window: Hashable, kind: WindowKind) -> Hashable:
         return "launcher" if self.launcher_open and kind == WindowKind.LAUNCHER else window
@@ -119,9 +127,12 @@ class TypedLines:
     def in_window(self, window: Hashable, kind: WindowKind) -> Line:
         return self._lines.get(self._key(window, kind)) or Line()
 
-    def doubt(self, window: Hashable, kind: WindowKind) -> None:
-        """An action failed halfway, so part of its text may have gone in."""
-        self._lines.setdefault(self._key(window, kind), Line(kind=kind)).unsure = True
+    def doubt(self, action: Optional[PilotAction], window: Hashable, kind: WindowKind) -> None:
+        """`action` failed halfway, so part of its text may have gone in."""
+        line = self._lines.setdefault(self._key(window, kind), Line(kind=kind))
+        if action is not None and (enters_text(action) or isinstance(action, TypeElementAction)):
+            self._add(line, getattr(action, "text", ""))
+        line.unsure = True
 
     def follow(self, action: PilotAction, window: Hashable, kind: WindowKind) -> None:
         """Note what `action` changed. `window` had the keyboard while it was carried out."""
@@ -130,7 +141,10 @@ class TypedLines:
         line = self._lines.setdefault(self._key(window, kind), Line(kind=kind))
         keys = pressed_keys(action)
 
-        if isinstance(action, ClipboardAction) and action.text:
+        if getattr(action, "text", "") and (
+            isinstance(action, ClipboardAction)
+            or (isinstance(action, (TypeAction, TypeElementAction)) and is_pasted(action.text))
+        ):
             self.clipboard = action.text
         elif keys in _COPY_KEYS:
             self.clipboard = ""
