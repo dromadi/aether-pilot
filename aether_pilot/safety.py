@@ -35,15 +35,16 @@ from aether_pilot.actions import (
     HotkeyAction,
     LongPressAction,
     PilotAction,
-    PressKeyAction,
     RightClickAction,
     RunShellAction,
+    ScrollAction,
     TypeAction,
     TypeElementAction,
     canonical_key,
 )
 from aether_pilot.browser_bridge import BrowserBridgeError, validate_browser_url
 from aether_pilot.focus import WindowKind
+from aether_pilot.typed_lines import enters_text, pastes, pressed_keys, submits
 
 
 class RiskLevel(str, Enum):
@@ -66,7 +67,9 @@ class Scene:
     kind: WindowKind = WindowKind.UNKNOWN  # of the window that has the keyboard
     app: str = ""
     focused_control: str = ""  # what Enter or Space would press
-    typed: Optional[str] = ""  # on the line since the last Enter; None when unknown
+    typed: str = ""  # by the agent on this line, since the last Enter
+    unsure: bool = False  # there may be more on the line
+    clipboard: str = ""  # what the agent itself copied
 
 
 _BLANK_RUN = re.compile(r"[^\S\n]{9,}")
@@ -254,7 +257,8 @@ _MAX_BUTTON_WORDS = 6
 
 
 def _is_risky_label(*labels: str) -> bool:
-    for label in labels:
+    """Whether one of the names, one per line, belongs to a button that needs the user."""
+    for label in "\n".join(labels).splitlines():
         lowered = label.lower()
         if any(kw in lowered for kw in _RISKY_UI_KEYWORDS) or _RISKY_UI_WORDS_RE.search(lowered):
             return True
@@ -269,19 +273,43 @@ def _is_risky_label(*labels: str) -> bool:
     return False
 
 
-# An MCP tool runs without asking only if its name says that it reads...
+# An MCP tool runs without asking only if its name says that it reads: "get_issue",
+# "github_get_issue" or "git_status", but not "set_status" or "clear_list".
 _READING_MCP_VERBS = {
     "get", "list", "read", "search", "find", "fetch", "describe", "show", "view", "lookup",
-    "count", "status", "info", "check", "help", "stat", "tree", "ping", "version", "echo",
+    "count", "check", "echo", "ping",
+}  # fmt: skip
+_CLEAR_MCP_VERBS = {"get", "fetch", "describe", "find", "lookup"}  # hardly ever nouns
+_READING_MCP_NOUNS = {"status", "info", "help", "stat", "stats", "tree", "version", "ping"}
+_CHANGING_MCP_WORDS = {
+    "and", "or", "then", "set", "clear", "replace", "save", "run", "mark", "add", "in", "out",
 }  # fmt: skip
 
 
-def _mcp_tool_words(tool: str) -> list[str]:
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", tool)
+def _mcp_words(name: str) -> list[str]:
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
     return [w for w in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if w]
 
 
-# ...and mentions none of these
+def _mcp_tool_only_reads(server: str, tool: str) -> bool:
+    words = _mcp_words(tool)
+    if any(kw in tool.lower() for kw in _RISKY_MCP_KEYWORDS) or _CHANGING_MCP_WORDS & set(words):
+        return False
+    # Many tools carry the name of their server in front
+    own_name = "".join(_mcp_words(server))
+    while len(words) > 1 and words[0] in own_name:
+        words = words[1:]
+    return (
+        words[0] in _READING_MCP_VERBS
+        or (len(words) > 1 and words[1] in _CLEAR_MCP_VERBS)
+        or (len(words) == 1 and words[0] in _READING_MCP_NOUNS)
+        or words == ["directory", "tree"]
+        if words
+        else False
+    )
+
+
+# None of these may be in the name of a tool that only reads
 _RISKY_MCP_KEYWORDS = (
     "delete",
     "remove",
@@ -332,22 +360,34 @@ _RISKY_HOTKEYS = {
     *(frozenset({cmd, alt, key}) for cmd in ("cmd", "command") for alt in ("option", "alt") for key in "ijcu"),
 }
 
-_MODIFIERS = {"ctrl", "shift", "cmd", "command", "win", "super", "option", "alt"}
+_MODIFIERS = {"ctrl", "shift", "command", "win", "option", "alt"}
 # With a modifier, these run the current line in a terminal or paste into it
 _TERMINAL_RUN_KEYS = {"enter", "v", "insert", "j", "m", "o"}
 
 
+_SYSTEM_KEYS = {
+    "win", "volumeup", "volumedown", "volumemute", "playpause", "nexttrack", "prevtrack", "stop",
+    "printscreen", "prtsc", "prtscr", "prntscrn",
+}  # fmt: skip
+
+
 def _is_system_shortcut(keys: frozenset[str]) -> bool:
     """Shortcuts that the system handles whichever window has the keyboard."""
-    return bool(keys & {"win", "super"}) or keys in (
+    if keys in (
         frozenset({"alt", "tab"}),
-        frozenset({"cmd", "tab"}),
         frozenset({"command", "tab"}),
-        frozenset({"cmd", "space"}),
         frozenset({"command", "space"}),
         frozenset({"alt", "f2"}),
         frozenset({"ctrl", "esc"}),
-    )
+    ):
+        return True
+    return bool(keys & _SYSTEM_KEYS) and not keys & {"enter", "space"}
+
+
+def _is_risky_hotkey(action: HotkeyAction) -> bool:
+    written = frozenset(canonical_key(k) for k in action.keys)
+    # An extra key does not make Alt+F4 harmless
+    return any(risky <= written or risky <= pressed_keys(action) for risky in _RISKY_HOTKEYS)
 
 
 class SafetyPolicy:
@@ -378,7 +418,9 @@ class SafetyPolicy:
                 "That belongs to Aether Pilot's own window, which only the user may use. "
                 + (
                     "Click the window that should receive the keys first."
-                    if isinstance(action, (TypeAction, ClipboardAction, PressKeyAction, HotkeyAction))
+                    if pressed_keys(action) or enters_text(action)
+                    else "Give the x and y of what should scroll."
+                    if isinstance(action, ScrollAction) and action.x is None
                     else "If it covers something you need, ask the user to move it."
                 ),
             )
@@ -436,11 +478,7 @@ class SafetyPolicy:
 
         # 4. MCP tool calls: confirm mutating/destructive external tools
         if isinstance(action, CallMCPAction) and self.confirm_risky_actions:
-            tool_lower = action.tool.lower().strip()
-            only_reads = not any(kw in tool_lower for kw in _RISKY_MCP_KEYWORDS) and any(
-                word in _READING_MCP_VERBS for word in _mcp_tool_words(action.tool)[:2]
-            )
-            if not only_reads:
+            if not _mcp_tool_only_reads(action.server, action.tool):
                 arguments = json.dumps(action.arguments, ensure_ascii=False, indent=2, default=str)
                 return SafetyVerdict(
                     RiskLevel.CONFIRM,
@@ -453,7 +491,8 @@ class SafetyPolicy:
         effective_display = resolved_label or claimed_label
         selector = getattr(action, "selector", "") or ""
         combined_label_lower = f"{claimed_label} {resolved_label} {selector}".lower().strip()
-        effective_display = visible_text(effective_display or selector)
+        names = dict.fromkeys((effective_display or selector).splitlines())
+        effective_display = visible_text(" / ".join(names))
 
         # 5. Strict Click Approval Mode
         if self.click_approval_mode and isinstance(
@@ -535,8 +574,7 @@ class SafetyPolicy:
 
         # 7. Risky keyboard shortcuts
         if isinstance(action, HotkeyAction):
-            normalized = frozenset(canonical_key(k) for k in action.keys)
-            if normalized in _RISKY_HOTKEYS:
+            if _is_risky_hotkey(action):
                 combo = visible_text("+".join(action.keys))
                 return SafetyVerdict(
                     RiskLevel.CONFIRM,
@@ -547,9 +585,7 @@ class SafetyPolicy:
 
     @staticmethod
     def _ignores_own_window(action: PilotAction) -> bool:
-        return isinstance(action, HotkeyAction) and _is_system_shortcut(
-            frozenset(canonical_key(k) for k in action.keys)
-        )
+        return _is_system_shortcut(pressed_keys(action))
 
     @staticmethod
     def _ask_about_keys(action: PilotAction, scene: Scene) -> str:
@@ -561,39 +597,44 @@ class SafetyPolicy:
             if scene.kind == WindowKind.EDITOR
             else f"{app} runs what is typed into it."
         )
-        waiting = f"\n\nAlready typed there:\n{visible_text(scene.typed)}" if scene.typed else ""
-        if scene.typed is None and runs_lines:
-            waiting = "\n\nSomething else may already be typed there. Look before you allow it."
+        waiting = []
+        if scene.typed:
+            waiting.append(f"Already typed there:\n{visible_text(scene.typed)}")
+        if scene.unsure and runs_lines:
+            waiting.append("Something else may already be typed there. Look before you allow it.")
 
-        if isinstance(action, (TypeAction, TypeElementAction, BrowserTypeAction)) or (
-            isinstance(action, ClipboardAction) and action.operation == "paste"
-        ):
-            if not action.text and scene.kind == WindowKind.TERMINAL:
-                return f"{why} Paste the clipboard into it?{waiting}"
-            # A line break submits a line exactly like press_enter does
-            if not (getattr(action, "press_enter", False) or re.search(r"[\r\n]", action.text)):
-                return ""
-            shown = visible_text(action.text) + waiting
-            if isinstance(action, BrowserTypeAction):  # goes to the page, not to the keyboard
-                runs_lines = False
-            if runs_lines:
-                return f"{why} Type this and press Enter?\n{shown}"
-            line = f"{scene.typed or ''}{action.text}"
-            if _is_command_like(line) or (
+        def ask(question: str, *details: str) -> str:
+            shown = "\n\n".join([*(d for d in details if d), *waiting])
+            return f"{question}\n{shown}" if shown else question
+
+        def is_command(line: str) -> bool:
+            return _is_command_like(line) or (
                 scene.kind == WindowKind.LAUNCHER and _is_launch_command(line)
-            ):
-                return f"This looks like a command. Type it and press Enter?\n{shown}"
+            )
+
+        keys = pressed_keys(action)
+        if pastes(action) or isinstance(action, (TypeAction, TypeElementAction, BrowserTypeAction)):
+            text = getattr(action, "text", "")
+            if not text and scene.kind == WindowKind.TERMINAL:
+                copied = f"The AI copied this:\n{visible_text(scene.clipboard)}" if scene.clipboard else ""
+                return ask(f"{why} Paste the clipboard into it?", copied)
+            text = text or scene.clipboard
+            # A line break submits a line exactly like press_enter does
+            if not (getattr(action, "press_enter", False) or submits(text)):
+                return ""
+            if runs_lines and not isinstance(action, BrowserTypeAction):
+                return ask(f"{why} Type this and press Enter?", visible_text(text))
+            before = "" if getattr(action, "clear_before", False) else scene.typed
+            # The new text may also have replaced what was there
+            if is_command(before + text) or is_command(text):
+                return ask("This looks like a command. Type it and press Enter?", visible_text(text))
             return ""
 
-        if isinstance(action, PressKeyAction):
-            keys = frozenset({canonical_key(action.key)})
-        elif isinstance(action, HotkeyAction):
-            keys = frozenset(canonical_key(k) for k in action.keys)
-        else:
+        if not keys:
             return ""
-
+        combo = visible_text("+".join(getattr(action, "keys", None) or keys))
         if runs_lines and (
-            keys == {"enter"}
+            "enter" in keys
             or (
                 scene.kind == WindowKind.TERMINAL
                 and keys & _TERMINAL_RUN_KEYS
@@ -601,17 +642,15 @@ class SafetyPolicy:
                 and not _is_system_shortcut(keys)
             )
         ):
-            return f"{why} Press {'+'.join(sorted(keys))}?{waiting}"
-        if keys == {"enter"}:
-            if scene.kind == WindowKind.LAUNCHER and not scene.typed:
+            return ask(f"{why} Press {combo}?")
+        if keys & {"enter", "space"} and _is_risky_label(scene.focused_control):
+            on = " / ".join(dict.fromkeys(scene.focused_control.splitlines()))
+            return f"Press {combo} on '{visible_text(on)}'?"
+        if "enter" in keys:
+            if scene.typed and is_command(scene.typed):
+                return ask("This looks like a command. Press Enter to run it?")
+            if scene.kind == WindowKind.LAUNCHER and (scene.unsure or not scene.typed):
                 return f"Press Enter in {app}? It opens whatever is selected there."
-            if scene.typed and (
-                _is_command_like(scene.typed)
-                or (scene.kind == WindowKind.LAUNCHER and _is_launch_command(scene.typed))
-            ):
-                return f"This looks like a command. Press Enter to run it?{waiting}"
-        if keys in ({"enter"}, {"space"}) and _is_risky_label(scene.focused_control):
-            return f"Press {next(iter(keys))} on '{visible_text(scene.focused_control)}'?"
         if keys == {"f12"}:
             return "Press F12? In a browser it opens the developer tools."
         return ""

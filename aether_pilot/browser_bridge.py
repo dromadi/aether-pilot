@@ -402,15 +402,16 @@ class BrowserCDPBridge:
         return f"Navigated browser to {safe_url}"
 
     async def describe_selector(self, selector: str) -> str:
-        """Return the real label of the node a CSS selector matches ("" when unavailable)."""
+        """Return the real names of the node a CSS selector matches, one per line."""
         js = f"""
         (() => {{
           const el = {_build_dom_lookup_js(dom_id=None, selector=selector)};
           if (!el) return '';
-          return [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' &&
+          const names = [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' &&
             ['button', 'submit', 'reset'].includes(el.type) ? el.value : '',
-            el.getAttribute('title'), el.getAttribute('href')]
-            .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200);
+            el.getAttribute('title'), typeof el.href === 'string' ? el.href : '']
+            .map(name => (name || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
+          return [...new Set(names)].join('\\n').slice(0, 200);
         }})()
         """
         try:

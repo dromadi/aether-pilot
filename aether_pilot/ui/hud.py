@@ -446,6 +446,8 @@ class FloatingHUD(QWidget):
         self.approve_btn.setEnabled(False)
         self._approve_timer.start()
         place = self.pos()
+        if self._place_before is not None and place == self._place_before[1]:
+            place = self._place_before[0]  # this question replaces one that is still shown
         self.confirm_bar.setVisible(True)
         if text:
             self._fit_confirm_text()

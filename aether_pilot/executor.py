@@ -36,6 +36,7 @@ from aether_pilot.actions import (
     TypeAction,
     WaitAction,
     canonical_key,
+    normalize_key_for_platform,
 )
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
@@ -43,6 +44,7 @@ from aether_pilot.focus import FocusedWindow, read_focused_window
 from aether_pilot.platform_utils import import_pyautogui, windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
+from aether_pilot.typed_lines import submits
 
 
 class UserTakeoverError(RuntimeError):
@@ -56,24 +58,6 @@ _SENSITIVE_ENV_KEYS = {
     "ANTHROPIC_API_KEY",
     "OPENROUTER_API_KEY",
 }
-
-
-def normalize_key_for_platform(key: str) -> str:
-    """Normalize cross-platform modifier names for pyautogui."""
-    k = canonical_key(key)
-    if sys.platform == "darwin":
-        if k in ("cmd", "super", "meta", "win"):
-            return "command"
-        if k == "alt":
-            return "option"
-    else:
-        if k in ("cmd", "command"):
-            return "ctrl"
-        if k in ("super", "meta"):
-            return "win"
-        if k == "option":
-            return "alt"
-    return k
 
 
 def primary_modifier_key() -> str:
@@ -341,7 +325,7 @@ class ActionExecutor:
         An action that cannot be performed is reported back, so the model can try another way.
         """
         keys = [action.key] if isinstance(action, PressKeyAction) else getattr(action, "keys", [])
-        presses_escape = any(canonical_key(k) in ("esc", "escape") for k in keys)
+        presses_escape = any(canonical_key(k) == "esc" for k in keys)
         try:
             if presses_escape:
                 self.last_escape_at = time.monotonic()
@@ -434,7 +418,7 @@ class ActionExecutor:
             )
 
         if isinstance(action, TypeAction):
-            if "\n" in action.text or "\r" in action.text:
+            if submits(action.text):
                 refused = self._submit_refused()  # line breaks submit while the text goes in
                 if refused is not None:
                     return refused
@@ -453,7 +437,7 @@ class ActionExecutor:
             return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
 
         if isinstance(action, ClipboardAction):
-            if action.operation == "paste" and ("\n" in action.text or "\r" in action.text):
+            if action.operation == "paste" and submits(action.text):
                 refused = self._submit_refused()
                 if refused is not None:
                     return refused
