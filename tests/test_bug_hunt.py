@@ -424,6 +424,18 @@ print(overlay._captured, hidden, pink() > 500)
     assert done.stdout.split() == ["False", "0", "True"], done.stderr
 
 
+def test_the_window_survives_a_display_being_disconnected(qt_app, monkeypatch):
+    from aether_pilot.ui.hud import FloatingHUD
+
+    hud = FloatingHUD(AetherConfig())
+    hud.show()
+    before = hud.screen_area
+    monkeypatch.setattr(FloatingHUD, "screen", lambda self: None)
+    hud._note_area()
+    assert before is not None and hud.screen_area == before
+    hud.close()
+
+
 @pytest.fixture
 def desktop(qt_app, monkeypatch, tmp_path):
     from aether_pilot.ui import app as module

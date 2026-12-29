@@ -431,6 +431,8 @@ class FloatingHUD(QWidget):
             self.screen_area = None
             return
         geo, screen = self.frameGeometry(), self.screen()
+        if screen is None:
+            return  # for a moment, while a display is being disconnected
         origin = screen.geometry()
         scale = 1.0 if sys.platform == "darwin" else screen.devicePixelRatio()
         left = origin.left() + round((geo.left() - origin.left()) * scale)
