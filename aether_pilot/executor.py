@@ -40,7 +40,7 @@ from aether_pilot.actions import (
 )
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
-from aether_pilot.focus import FocusedWindow, read_focused_window
+from aether_pilot.focus import FocusedWindow, read_focused_window, read_window_at
 from aether_pilot.platform_utils import import_pyautogui, windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
@@ -220,6 +220,9 @@ class PyAutoGUIBackend:
     def focused_window(self) -> FocusedWindow:
         return read_focused_window()
 
+    def window_at(self, x: int, y: int) -> FocusedWindow:
+        return read_window_at(x, y)
+
     def press(self, key: str) -> None:
         self._pg.press(self._key(key))
 
@@ -292,6 +295,10 @@ class ActionExecutor:
         """Which desktop window has the keyboard, as far as this backend can tell."""
         read = getattr(self.backend, "focused_window", None)
         return read() if callable(read) else FocusedWindow()
+
+    def window_at(self, x: int, y: int) -> FocusedWindow:
+        read = getattr(self.backend, "window_at", None)
+        return read(x, y) if callable(read) else FocusedWindow()
 
     def _submit_refused(self) -> Optional[ExecutionOutcome]:
         if self.may_submit is None or self.may_submit():

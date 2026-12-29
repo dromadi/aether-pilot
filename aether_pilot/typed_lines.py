@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aether_pilot.actions import (
     BrowserTypeAction,
@@ -15,6 +15,7 @@ from aether_pilot.actions import (
     ClickElementAction,
     ClipboardAction,
     DoubleClickAction,
+    DragAction,
     HotkeyAction,
     LongPressAction,
     PilotAction,
@@ -26,7 +27,9 @@ from aether_pilot.actions import (
 )
 from aether_pilot.focus import WindowKind
 
-_CLICKS = (ClickAction, DoubleClickAction, RightClickAction, LongPressAction, ClickElementAction)
+_POINTER = (
+    ClickAction, DoubleClickAction, RightClickAction, LongPressAction, ClickElementAction, DragAction,
+)  # fmt: skip
 _MODIFIERS = {"ctrl", "shift", "command", "win", "option", "alt"}
 # Line breaks submit a line. In a terminal some other control characters do too.
 _SUBMITTING_TEXT = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
@@ -74,6 +77,11 @@ def enters_text(action: PilotAction) -> bool:
     return isinstance(action, TypeAction) or pastes(action)
 
 
+def moves_keyboard(action: PilotAction) -> bool:
+    """Whether another window may have the keyboard afterwards."""
+    return isinstance(action, (*_POINTER, TypeElementAction))
+
+
 def submits(text: str) -> bool:
     return bool(_SUBMITTING_TEXT.search(text))
 
@@ -83,12 +91,18 @@ class Line:
     text: str = ""
     unsure: bool = False  # there may be more, from a paste or the history for example
     kind: WindowKind = WindowKind.UNKNOWN
+    fields: list[str] = field(default_factory=list)  # typed before a Tab or a click, maybe on the same line
+
+    @property
+    def parts(self) -> tuple[str, ...]:
+        return (*self.fields, self.text)
 
 
 class TypedLines:
     """Follows the agent's own keys. What the user types meanwhile is not known here."""
 
     _MAX_LENGTH = 4000
+    _MAX_FIELDS = 50
 
     def __init__(self) -> None:
         self.clipboard = ""  # what the agent itself put there; "" when it may be something else
@@ -123,7 +137,10 @@ class TypedLines:
 
         if isinstance(action, TypeElementAction) or enters_text(action):
             if getattr(action, "clear_before", False):
-                line.text, line.unsure = "", False
+                if kind == WindowKind.LAUNCHER:
+                    line.text, line.unsure = "", False
+                else:  # Ctrl+A does not select everything in every program
+                    self._next_field(line)
             known = getattr(action, "text", "")
             self._add(line, known or self.clipboard)
             if not known:
@@ -135,16 +152,16 @@ class TypedLines:
             self.launcher_open = True
         elif "enter" in keys or keys == {"ctrl", "c"}:
             self._submitted(line)
+            line.unsure = bool(keys - _MODIFIERS - {"enter", "c"})  # typed after it, maybe
         elif keys == {"backspace"}:
             line.unsure = line.unsure or not line.text
             line.text = line.text[:-1]
-        elif keys == {"tab"} or isinstance(action, _CLICKS):
-            if isinstance(action, _CLICKS):
+        elif keys == {"tab"} or isinstance(action, _POINTER):
+            if isinstance(action, _POINTER):
                 self.launcher_open = False
-            if kind == WindowKind.OTHER:  # another field
-                line.text, line.unsure = "", False
-            else:
-                line.unsure = True
+            if kind == WindowKind.OTHER:
+                self._next_field(line)
+            line.unsure = True
         elif keys and not keys & (_MODIFIERS - {"shift"}):
             letters = [" " if k == "space" else k for k in sorted(keys) if len(k) == 1 or k == "space"]
             self._add(line, "".join(letters))
@@ -155,9 +172,17 @@ class TypedLines:
             line.unsure = True
 
     def _add(self, line: Line, text: str) -> None:
-        rest = _SUBMITTING_TEXT.split(line.text + text)[-1]
+        *submitted, rest = _SUBMITTING_TEXT.split(line.text + text)
+        if submitted:
+            self._submitted(line)
         line.text = rest[-self._MAX_LENGTH :]
+        line.unsure = line.unsure or "\t" in rest  # completes a name in a terminal
+
+    def _next_field(self, line: Line) -> None:
+        if line.text:
+            line.fields = [*line.fields[-self._MAX_FIELDS :], line.text]
+        line.text, line.unsure = "", True
 
     def _submitted(self, line: Line) -> None:
-        line.text, line.unsure = "", False
+        line.text, line.unsure, line.fields = "", False, []
         self.launcher_open = False

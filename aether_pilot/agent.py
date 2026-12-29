@@ -77,7 +77,7 @@ from aether_pilot.providers import (
 from aether_pilot.safety import RiskLevel, SafetyPolicy, SafetyVerdict, Scene
 from aether_pilot.screen import ScreenCapture, ScreenFrame
 from aether_pilot.tts import JarvisSpeaker
-from aether_pilot.typed_lines import TypedLines, enters_text, pressed_keys
+from aether_pilot.typed_lines import TypedLines, enters_text, moves_keyboard, pressed_keys
 
 if TYPE_CHECKING:
     from aether_pilot.live import AudioFactory, LiveRunner
@@ -542,6 +542,10 @@ class AetherAgent:
             bool(pixels) and await self.own_windows.covers(pixels)
         )
         scene = self._scene_in(FocusedWindow() if own_focus else focus, own_window)
+        if points and not uses_keyboard:  # a right click pastes in a terminal, active or not
+            target = await asyncio.to_thread(self._window_at, *pixels[-1])
+            if target.kind != WindowKind.UNKNOWN:
+                scene = self._scene_in(target, own_window)
         if keys & {"enter", "space"} and scene.kind not in (WindowKind.TERMINAL, WindowKind.EDITOR):
             names = []
             if dom_snap.elements:
@@ -555,6 +559,10 @@ class AetherAgent:
         read = getattr(self.executor, "focused_window", None)
         return read() if read is not None else FocusedWindow()
 
+    def _window_at(self, x: int, y: int) -> FocusedWindow:
+        read = getattr(self.executor, "window_at", None)
+        return read(x, y) if read is not None else FocusedWindow()
+
     def _kind_of(self, focus: FocusedWindow) -> WindowKind:
         if self.typed.launcher_open and focus.kind in (WindowKind.OTHER, WindowKind.UNKNOWN):
             return WindowKind.LAUNCHER
@@ -566,7 +574,7 @@ class AetherAgent:
             own_window=own_window,
             kind=self._kind_of(focus),
             app=focus.app,
-            typed=line.text,
+            typed=line.parts,
             unsure=line.unsure,
             clipboard=self.typed.clipboard,
         )
@@ -592,7 +600,7 @@ class AetherAgent:
 
     async def _follow_keys(self, action: PilotAction) -> None:
         """Keep track of the text that the next Enter would submit."""
-        if isinstance(action, TypeElementAction):  # it clicked first, which moves the keyboard
+        if moves_keyboard(action) and self.config.target_mode != TargetMode.ANDROID:
             await self._note_focus()
         self.typed.follow(action, *self._keys_go_to)
 

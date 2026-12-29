@@ -118,6 +118,18 @@ def read_focused_window() -> FocusedWindow:
         return FocusedWindow()
 
 
+def read_window_at(x: int, y: int) -> FocusedWindow:
+    """The window under a mouse position; empty when the system does not say."""
+    try:
+        if sys.platform == "win32":
+            return _windows_at(x, y)
+        if sys.platform == "darwin":
+            return FocusedWindow()  # terminals there show a menu instead of pasting
+        return _x11_at(x, y)
+    except Exception:
+        return FocusedWindow()
+
+
 def give_back(window: FocusedWindow, timeout: float = 0.8) -> bool:
     """Give the keyboard back to `window`, which lost it when the user clicked Allow."""
     if window.handle is None:
@@ -154,6 +166,10 @@ def _windows_api() -> tuple[Any, Any]:
     user32 = ctypes.WinDLL("user32")  # type: ignore[attr-defined]
     kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
     user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -167,11 +183,22 @@ def _windows_api() -> tuple[Any, Any]:
 
 
 def _read_windows() -> FocusedWindow:
+    return _describe_windows(_windows_api()[0].GetForegroundWindow())
+
+
+def _windows_at(x: int, y: int) -> FocusedWindow:
+    from ctypes import wintypes
+
+    user32 = _windows_api()[0]
+    part = user32.WindowFromPoint(wintypes.POINT(x, y))
+    return _describe_windows(user32.GetAncestor(part, 2) or part if part else None)  # 2: GA_ROOT
+
+
+def _describe_windows(hwnd: Any) -> FocusedWindow:
     import ctypes
     from ctypes import wintypes
 
     user32, kernel32 = _windows_api()
-    hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return FocusedWindow()
     pid = wintypes.DWORD()
@@ -250,16 +277,34 @@ def _read_x11() -> FocusedWindow:
             window = window.query_tree().parent
             if not window:
                 return FocusedWindow()
-        if not names:
-            return FocusedWindow()
-        return FocusedWindow(
-            app=names[-1],
-            names=tuple(names),
-            pid=int(_x11_property(display, window, "_NET_WM_PID") or 0),
-            handle=window.id,
-        )
+        return _describe_x11(display, window, names)
     finally:
         display.close()
+
+
+def _x11_at(x: int, y: int) -> FocusedWindow:
+    from Xlib.display import Display
+
+    display = Display()
+    try:
+        window = root = display.screen().root
+        while window := window.translate_coords(root, x, y).child:  # from the frame inwards
+            if names := window.get_wm_class():
+                return _describe_x11(display, window, names)
+        return FocusedWindow()
+    finally:
+        display.close()
+
+
+def _describe_x11(display: Any, window: Any, names: Any) -> FocusedWindow:
+    if not names:
+        return FocusedWindow()
+    return FocusedWindow(
+        app=names[-1],
+        names=tuple(names),
+        pid=int(_x11_property(display, window, "_NET_WM_PID") or 0),
+        handle=window.id,
+    )
 
 
 def _activate_x11(window: FocusedWindow) -> None:

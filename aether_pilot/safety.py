@@ -67,7 +67,7 @@ class Scene:
     kind: WindowKind = WindowKind.UNKNOWN  # of the window that has the keyboard
     app: str = ""
     focused_control: str = ""  # what Enter or Space would press
-    typed: str = ""  # by the agent on this line, since the last Enter
+    typed: tuple[str, ...] = ()  # by the agent since the last Enter, one part per field
     unsure: bool = False  # there may be more on the line
     clipboard: str = ""  # what the agent itself copied
 
@@ -569,7 +569,7 @@ class SafetyPolicy:
             ):
                 return SafetyVerdict(
                     RiskLevel.CONFIRM,
-                    f"Click in {scene.app or 'the terminal'}? It may paste and run the clipboard.",
+                    f"Click in {visible_text(scene.app) or 'the terminal'}? It may paste and run the clipboard.",
                 )
 
         # 7. Risky keyboard shortcuts
@@ -598,8 +598,11 @@ class SafetyPolicy:
             else f"{app} runs what is typed into it."
         )
         waiting = []
-        if scene.typed:
-            waiting.append(f"Already typed there:\n{visible_text(scene.typed)}")
+        typed = "\n".join(part for part in scene.typed if part)
+        # Enter may submit one of the parts, or all of them if they are on the same line
+        lines = (*scene.typed, "".join(scene.typed))
+        if typed:
+            waiting.append(f"Already typed there:\n{visible_text(typed)}")
         if scene.unsure and runs_lines:
             waiting.append("Something else may already be typed there. Look before you allow it.")
 
@@ -624,9 +627,10 @@ class SafetyPolicy:
                 return ""
             if runs_lines and not isinstance(action, BrowserTypeAction):
                 return ask(f"{why} Type this and press Enter?", visible_text(text))
-            before = "" if getattr(action, "clear_before", False) else scene.typed
+            if getattr(action, "clear_before", False) and scene.kind == WindowKind.LAUNCHER:
+                lines = ()
             # The new text may also have replaced what was there
-            if is_command(before + text) or is_command(text):
+            if is_command(text) or any(is_command(line + text) for line in lines):
                 return ask("This looks like a command. Type it and press Enter?", visible_text(text))
             return ""
 
@@ -647,9 +651,9 @@ class SafetyPolicy:
             on = " / ".join(dict.fromkeys(scene.focused_control.splitlines()))
             return f"Press {combo} on '{visible_text(on)}'?"
         if "enter" in keys:
-            if scene.typed and is_command(scene.typed):
+            if any(is_command(line) for line in lines):
                 return ask("This looks like a command. Press Enter to run it?")
-            if scene.kind == WindowKind.LAUNCHER and (scene.unsure or not scene.typed):
+            if scene.kind == WindowKind.LAUNCHER and (scene.unsure or not typed):
                 return f"Press Enter in {app}? It opens whatever is selected there."
         if keys == {"f12"}:
             return "Press F12? In a browser it opens the developer tools."
