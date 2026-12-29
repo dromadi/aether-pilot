@@ -579,6 +579,7 @@ def test_windows_helper_reads_a_real_window():
         print("UIA timings and replies:", replies)
         assert replies[-1][1]["error"] == "", replies
         assert any(i["name"] == "Simpan" and i["role"] == "button" for i in replies[-1][1]["items"])
+        assert accessibility._WINDOWS_HELPER.request("focus") == {"name": "Simpan", "error": ""}
         started = time.monotonic()
         assert accessibility._WINDOWS_HELPER.request("0")["items"]
         assert time.monotonic() - started < 1  # only the first request pays for starting up

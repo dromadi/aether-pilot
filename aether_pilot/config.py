@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError
 
 from aether_pilot.audit_log import enforce_private_permissions
+from aether_pilot.platform_utils import is_frozen_app
 
 
 class ProviderName(str, Enum):
@@ -115,6 +116,19 @@ RETIRED_MODELS: dict[str, str] = {
 
 def default_config_path() -> Path:
     return Path.home() / ".aether-pilot" / "config.json"
+
+
+def _env_files() -> list[Path]:
+    """The `.env` files that belong to the user.
+
+    Never the current folder: whoever made that folder could send the API key and the screen
+    elsewhere with a proxy or server address of their own.
+    """
+    files = [Path.home() / ".aether-pilot" / ".env"]
+    source = Path(__file__).resolve().parent.parent
+    if not is_frozen_app() and (source / "pyproject.toml").is_file():
+        files.insert(0, source / ".env")  # a source checkout, for development
+    return files
 
 
 class AetherConfig(BaseModel):
@@ -243,8 +257,8 @@ class AetherConfig(BaseModel):
     @classmethod
     def load(cls, path: Optional[Path] = None, load_env: bool = True) -> AetherConfig:
         if load_env:
-            load_dotenv(override=False)
-            load_dotenv(Path.home() / ".aether-pilot" / ".env", override=False)
+            for env_file in _env_files():
+                load_dotenv(env_file, override=False)
 
         data: dict = {}
         target = path or default_config_path()

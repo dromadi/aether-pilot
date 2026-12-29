@@ -25,6 +25,7 @@ from aether_pilot.ui.hud import FloatingHUD
 from aether_pilot.ui.onboarding import OnboardingWizard
 from aether_pilot.ui.overlay import ScreenOverlay
 from aether_pilot.ui.settings_dialog import SettingsDialog
+from aether_pilot.ui.window_watch import visible_window_rects
 from aether_pilot.voice import LiveAudio, VoiceError, VoiceRecorder, transcribe_audio
 
 
@@ -45,6 +46,7 @@ class _QtBridge(QObject):
     emergency_stop = Signal()
     remote_activity = Signal()
     remote_closed = Signal()
+    windows_asked = Signal(object)
 
 
 def _create_orb_icon() -> QIcon:
@@ -122,6 +124,14 @@ class AetherDesktopApp:
             self._rest_timer.setInterval(20_000)
             self._rest_timer.timeout.connect(self._on_remote_quiet)
 
+        self.agent.own_windows.ask_ui = self._ask_where_windows_are
+        self._window_note_timer = QTimer()  # another running copy must not press our buttons
+        self._window_note_timer.setInterval(500)
+        self._window_note_timer.timeout.connect(
+            lambda: self.agent.own_windows.note(visible_window_rects())
+        )
+        self._window_note_timer.start()
+
         self._connect_signals()
         if mcp_server is not None and self.remote is not None:
             mcp_server.attach(self.remote, self._loop, self.bridge.remote_closed.emit)
@@ -144,6 +154,7 @@ class AetherDesktopApp:
         self.bridge.toggle_hud.connect(self._toggle_hud_visibility)
         self.bridge.emergency_stop.connect(self._on_double_esc)
         self.bridge.remote_activity.connect(self._on_remote_activity)
+        self.bridge.windows_asked.connect(self._tell_where_windows_are)
         # Queued: quitting only works once the event loop runs
         self.bridge.remote_closed.connect(self.qt_app.quit, Qt.ConnectionType.QueuedConnection)
 
@@ -266,7 +277,9 @@ class AetherDesktopApp:
         if event.kind == EventKind.ERROR:
             self.hud.set_status(f"Error: {event.message}", event.state)
         else:
-            self.hud.set_status(f"{prefix}{event.message}", event.state)
+            # The rest of a question is the text it is about, which the HUD shows in full
+            shown = event.message.split("\n", 1)[0] if event.kind == EventKind.CONFIRM_REQUEST else event.message
+            self.hud.set_status(f"{prefix}{shown}", event.state)
 
         if self.remote is not None:
             stopped = self.remote.is_stopped
@@ -297,6 +310,16 @@ class AetherDesktopApp:
         if self.remote is not None and self.agent.state == AgentState.IDLE:
             return  # nothing to stop; Esc was meant for another program
         self._on_emergency_stop()
+
+    def _ask_where_windows_are(self) -> concurrent.futures.Future:
+        """Called by the agent's thread; widgets may only be read from the UI thread."""
+        answer: concurrent.futures.Future = concurrent.futures.Future()
+        self.bridge.windows_asked.emit(answer)
+        return answer
+
+    def _tell_where_windows_are(self, answer: concurrent.futures.Future) -> None:
+        if answer.set_running_or_notify_cancel():
+            answer.set_result(visible_window_rects())
 
     async def _request_confirmation_async(self, action: PilotAction, reason: str) -> bool:
         fut: asyncio.Future = self._loop.create_future()
@@ -515,6 +538,8 @@ class AetherDesktopApp:
             except Exception:
                 pass
         self._hotkey_listeners.clear()
+        self._window_note_timer.stop()
+        self.agent.own_windows.forget()
 
         self._on_confirm_responded(False)
         self.agent.stop("Shutting down.")

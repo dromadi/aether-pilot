@@ -16,15 +16,18 @@ Features:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import partial
 from typing import TYPE_CHECKING, Optional, TypeVar
 
 from aether_pilot.accessibility import (
     UIElementSnapshot,
     capture_accessibility_snapshot,
+    focused_control_name,
 )
 from aether_pilot.actions import (
     AgentPlan,
@@ -37,15 +40,20 @@ from aether_pilot.actions import (
     ClearAnnotationsAction,
     ClickAction,
     ClickElementAction,
+    ClipboardAction,
     DoubleClickAction,
     DragAction,
+    HotkeyAction,
     LongPressAction,
     PilotAction,
+    PressKeyAction,
     RightClickAction,
     RunShellAction,
+    ScrollAction,
     TypeAction,
     TypeElementAction,
     WaitAction,
+    canonical_key,
 )
 from aether_pilot.android import AndroidInputBackend, AndroidScreenCapture
 from aether_pilot.audit_log import AuditLogger, redact_secrets
@@ -56,12 +64,14 @@ from aether_pilot.browser_bridge import (
 )
 from aether_pilot.config import ActionSpeed, AetherConfig, ProviderName, TargetMode
 from aether_pilot.executor import ActionExecutor, ExecutionOutcome, UserTakeoverError
+from aether_pilot.focus import FocusedWindow, WindowKind, give_back
 from aether_pilot.mcp_client import MCPError, MCPManager
 from aether_pilot.ocr import (
     extract_screen_ocr,
     format_ocr_elements_for_prompt,
     is_ocr_available,
 )
+from aether_pilot.own_windows import OwnWindows
 from aether_pilot.providers import (
     BaseProvider,
     GeminiLiveSession,
@@ -69,7 +79,7 @@ from aether_pilot.providers import (
     StepHistoryItem,
     create_provider,
 )
-from aether_pilot.safety import RiskLevel, SafetyPolicy
+from aether_pilot.safety import RiskLevel, SafetyPolicy, SafetyVerdict, Scene
 from aether_pilot.screen import ScreenCapture, ScreenFrame
 from aether_pilot.tts import JarvisSpeaker
 
@@ -77,6 +87,32 @@ if TYPE_CHECKING:
     from aether_pilot.live import AudioFactory, LiveRunner
 
 _T = TypeVar("_T")
+
+_CLICKS = (ClickAction, DoubleClickAction, RightClickAction, LongPressAction, ClickElementAction)
+# Open a box where Enter starts a program by name. On macOS it does not become the active app.
+_LAUNCHER_SHORTCUTS = {
+    frozenset({"win"}), frozenset({"super"}), frozenset({"win", "r"}), frozenset({"win", "s"}),
+    frozenset({"win", "q"}), frozenset({"ctrl", "esc"}), frozenset({"alt", "f2"}),
+    frozenset({"cmd", "space"}), frozenset({"command", "space"}),
+}  # fmt: skip
+_FOCUSED_BUTTON = (
+    ":focus:is(button, a, summary, input[type=submit], input[type=button], input[type=reset],"
+    " [role=button], [role=link], [role=menuitem], [role=option], [role=tab])"
+)
+
+
+def _pressed(action: PilotAction) -> frozenset[str]:
+    if isinstance(action, PressKeyAction):
+        return frozenset({canonical_key(action.key)})
+    if isinstance(action, HotkeyAction):
+        return frozenset(canonical_key(k) for k in action.keys)
+    return frozenset()
+
+
+def _enters_text(action: PilotAction) -> bool:
+    return isinstance(action, TypeAction) or (
+        isinstance(action, ClipboardAction) and action.operation == "paste"
+    )
 
 
 class AgentState(str, Enum):
@@ -160,6 +196,9 @@ class AetherAgent:
         self._ocr_cache = ("", "")  # (frame hash, text): OCR is slow, the screen often unchanged
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._current_goal = ""
+        self.own_windows = OwnWindows()
+        self._typed: Optional[str] = ""  # since the last Enter; None when something was pasted
+        self._launcher_open = False
         self._pending_question: Optional[tuple[str, str]] = None  # (goal, question)
         self._retired: list[Callable[[], Awaitable[None]]] = []
         self.live: Optional[LiveRunner] = None  # set while a live session runs
@@ -230,6 +269,7 @@ class AetherAgent:
         self._stop_event.clear()
         self._interrupt_event.clear()
         self._resume_event.set()
+        self._typed, self._launcher_open = "", False
         self.executor.reset_takeover()
         await self._close_retired()
         if self._pending_question is not None:
@@ -488,6 +528,94 @@ class AetherAgent:
             return action.x, action.y
         return None
 
+    async def _read_scene(
+        self,
+        action: PilotAction,
+        frame: ScreenFrame,
+        ui_snap: UIElementSnapshot,
+        dom_snap: DOMSnapshot,
+        current_ui: UIElementSnapshot,
+    ) -> Scene:
+        """Ask the system what this mouse or keyboard action would land on."""
+        keys = _pressed(action)
+        uses_keyboard = bool(keys) or _enters_text(action)
+        points: list[tuple[int, int]] = []
+        if isinstance(action, DragAction):
+            points = [(action.start_x, action.start_y), (action.end_x, action.end_y)]
+        elif isinstance(action, ScrollAction) and action.x is not None and action.y is not None:
+            points = [(action.x, action.y)]
+        elif (target := self._pointer_target(action, ui_snap)) is not None:
+            points = [target]
+        elif not (uses_keyboard or isinstance(action, ScrollAction)):
+            return Scene()
+
+        if self.config.target_mode == TargetMode.ANDROID:
+            phone_app = FocusedWindow(app=current_ui.window_title)
+            return Scene(kind=phone_app.kind, app=phone_app.app, typed=self._typed)
+
+        pixels = [frame.monitor.norm_to_pixel(x, y) for x, y in points]
+        if isinstance(action, ScrollAction) and not pixels:
+            pixels = [self.executor.backend.position()]
+        focus = await asyncio.to_thread(self._focused_window)
+        own_focus = self.own_windows.is_own_process(focus.pid)
+        own_window = (uses_keyboard and own_focus) or (
+            bool(pixels) and await self.own_windows.covers(pixels)
+        )
+        scene = self._scene_in(FocusedWindow() if own_focus else focus, own_window)
+        if keys in ({"enter"}, {"space"}) and scene.kind in (WindowKind.OTHER, WindowKind.UNKNOWN):
+            names = []
+            if dom_snap.elements:
+                names.append(await self.browser_bridge.describe_selector(_FOCUSED_BUTTON))
+            if self.config.enable_accessibility_tree:
+                names.append(await asyncio.to_thread(focused_control_name))
+            scene = replace(scene, focused_control=" ".join(n for n in names if n))
+        return scene
+
+    def _focused_window(self) -> FocusedWindow:
+        read = getattr(self.executor, "focused_window", None)
+        return read() if read is not None else FocusedWindow()
+
+    def _scene_in(self, focus: FocusedWindow, own_window: bool = False) -> Scene:
+        kind = focus.kind
+        if self._launcher_open and kind in (WindowKind.OTHER, WindowKind.UNKNOWN):
+            kind = WindowKind.LAUNCHER
+        return Scene(own_window=own_window, kind=kind, app=focus.app, typed=self._typed)
+
+    def _allowed_there(
+        self, action: PilotAction, label: str, approved: Optional[SafetyVerdict]
+    ) -> bool:
+        """Whether the keys may still be submitted, now that the text is in.
+
+        A program started by an earlier action can open while the text is being typed. What was
+        fine in a chat box, or approved for one program, must not run in that one.
+        """
+        focus = self._focused_window()
+        if self.own_windows.is_own_process(focus.pid):
+            return False
+        now = self.safety.evaluate(action, label, self._scene_in(focus))
+        return now.level == RiskLevel.SAFE or (approved is not None and now.reason == approved.reason)
+
+    def _remember_keys(self, action: PilotAction) -> None:
+        """Keep track of the text that the next Enter would submit."""
+        if isinstance(action, TypeElementAction) or _enters_text(action):
+            text = action.text  # type: ignore[union-attr]
+            if getattr(action, "press_enter", False):
+                self._typed, self._launcher_open = "", False
+            elif not text:
+                self._typed = None  # pasted from the clipboard
+            elif re.search(r"[\r\n]", text):
+                self._typed = re.split(r"[\r\n]", text)[-1]
+            elif self._typed is not None:
+                self._typed += text
+            return
+        keys = _pressed(action)
+        if keys in _LAUNCHER_SHORTCUTS:
+            self._typed, self._launcher_open = "", True
+        elif keys in ({"enter"}, {"esc"}, {"ctrl", "c"}) or isinstance(action, _CLICKS):
+            self._typed, self._launcher_open = "", False
+        elif len(keys) > 1:
+            self._typed = None  # it may have pasted something
+
     async def execute_plan(
         self,
         plan: AgentPlan,
@@ -593,7 +721,9 @@ class AetherAgent:
                 )
                 if now not in resolved_label:
                     resolved_label = f"{resolved_label} {now}".strip()
-            verdict = self.safety.evaluate(action, resolved_label=resolved_label)
+            scene = await self._read_scene(action, frame, ui_snap, dom_snap, current_ui)
+            verdict = self.safety.evaluate(action, resolved_label=resolved_label, scene=scene)
+            approved: Optional[SafetyVerdict] = None
             self.audit.log(
                 "action_evaluated",
                 step=step,
@@ -610,6 +740,7 @@ class AetherAgent:
                 continue
 
             if verdict.level == RiskLevel.CONFIRM:
+                asked_in = await asyncio.to_thread(self._focused_window)
                 preview_meta = {}
                 if isinstance(
                     action,
@@ -645,28 +776,44 @@ class AetherAgent:
                     state=AgentState.WAITING_CONFIRMATION,
                     **preview_meta,
                 )
-                approved = False
+                allowed = False
                 if self.on_confirm is not None:
-                    approved = bool(
+                    allowed = bool(
                         await self.unless_interrupted(self.on_confirm(action, verdict.reason))
                     )
                 self.audit.log(
                     "user_confirmation",
                     step=step,
                     action_type=action.type.value,
-                    approved=approved,
+                    approved=allowed,
                 )
                 if self._stop_event.is_set():
                     break
                 self.emit(EventKind.STATE, "Continuing...", step=step, state=AgentState.RUNNING)
                 if self._interrupt_event.is_set():
                     continue  # a new instruction replaces the action, even if it was approved
-                if not approved:
+                if not allowed:
                     last_observation = f"User declined action: {verdict.reason}"
                     step_summaries.append(last_observation)
                     continue
                 # Reaching for the Allow button moved the mouse; that is not a takeover
                 self.executor.reset_takeover()
+                approved = verdict
+                if _pressed(action) or _enters_text(action):
+                    await asyncio.to_thread(give_back, asked_in)
+                # The answer is about what the user saw. Windows may have moved since.
+                scene = await self._read_scene(action, frame, ui_snap, dom_snap, current_ui)
+                now = self.safety.evaluate(action, resolved_label=resolved_label, scene=scene)
+                if now.level != RiskLevel.SAFE and now.reason != verdict.reason:
+                    last_observation = (
+                        "The screen changed while the user was deciding, so nothing was done. "
+                        f"Look at the screen again. ({now.reason})"
+                    )
+                    step_summaries.append(last_observation)
+                    self.emit(EventKind.ERROR, last_observation, step=step)
+                    break
+
+            self.executor.may_submit = partial(self._allowed_there, action, resolved_label, approved)
 
             # --- A. Direct Browser CDP DOM Execution ---
             if isinstance(
@@ -739,6 +886,7 @@ class AetherAgent:
                     last_observation = self._report_failure(outcome, step, step_summaries)
                     break
                 performed_ui_mutation = stale = True
+                self._remember_keys(action)
                 step_summaries.append(outcome.message)
                 self.audit.log("ax_click_executed", step=step, element_id=ui_el.elem_id, label=ui_el.name)
                 self.emit(EventKind.ACTION, outcome.message, step=step)
@@ -773,6 +921,7 @@ class AetherAgent:
                     last_observation = self._report_failure(outcome, step, step_summaries)
                     break
                 performed_ui_mutation = stale = True
+                self._remember_keys(action)
                 msg = f"Typed {len(action.text)} chars into element #{ui_el.elem_id} ({ui_el.name})"
                 step_summaries.append(msg)
                 self.audit.log("ax_type_executed", step=step, element_id=ui_el.elem_id, label=ui_el.name)
@@ -816,6 +965,7 @@ class AetherAgent:
 
             if not isinstance(action, (WaitAction, AnnotateAction, ClearAnnotationsAction)):
                 performed_ui_mutation = stale = True
+            self._remember_keys(action)
 
             step_summaries.append(outcome.message)
             if outcome.shell_output:
@@ -853,6 +1003,7 @@ class AetherAgent:
         self, outcome: ExecutionOutcome, step: int, summaries: list[str]
     ) -> str:
         """The rest of the plan counted on this action, so the model has to plan again."""
+        self._typed = None  # part of a text may have gone in
         summaries.append(outcome.message)
         self.audit.log("action_failed", step=step, message=outcome.message)
         self.emit(EventKind.ERROR, outcome.message, step=step)

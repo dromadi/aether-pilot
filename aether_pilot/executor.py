@@ -39,6 +39,7 @@ from aether_pilot.actions import (
 )
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
+from aether_pilot.focus import FocusedWindow, read_focused_window
 from aether_pilot.platform_utils import import_pyautogui, windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
@@ -232,6 +233,9 @@ class PyAutoGUIBackend:
     def set_clipboard(self, text: str) -> bool:
         return copy_text_to_clipboard(text)
 
+    def focused_window(self) -> FocusedWindow:
+        return read_focused_window()
+
     def press(self, key: str) -> None:
         self._pg.press(self._key(key))
 
@@ -287,6 +291,8 @@ class ActionExecutor:
         self.on_annotate = on_annotate
         self.on_clear_annotations = on_clear_annotations
         self.last_escape_at = float("-inf")  # when the agent itself last pressed Esc
+        # Asked just before text is submitted: another window may have opened while typing
+        self.may_submit: Optional[Callable[[], bool]] = None
 
     @property
     def backend(self) -> InputBackend:
@@ -297,6 +303,18 @@ class ActionExecutor:
     def set_backend(self, backend: Optional[InputBackend]) -> None:
         self._backend = backend
         self.reset_takeover()
+
+    def focused_window(self) -> FocusedWindow:
+        """Which desktop window has the keyboard, as far as this backend can tell."""
+        read = getattr(self.backend, "focused_window", None)
+        return read() if callable(read) else FocusedWindow()
+
+    def _submit_refused(self) -> Optional[ExecutionOutcome]:
+        if self.may_submit is None or self.may_submit():
+            return None
+        return ExecutionOutcome(
+            False, "Another window took the keyboard, so nothing was submitted. Look again."
+        )
 
     def reset_takeover(self) -> None:
         self.takeover.reset()
@@ -416,6 +434,10 @@ class ActionExecutor:
             )
 
         if isinstance(action, TypeAction):
+            if "\n" in action.text or "\r" in action.text:
+                refused = self._submit_refused()  # line breaks submit while the text goes in
+                if refused is not None:
+                    return refused
             if action.clear_before:
                 if isinstance(self.backend, AndroidInputBackend):
                     self.backend.clear_text()
@@ -424,10 +446,17 @@ class ActionExecutor:
                     self.backend.press("backspace")
             self.backend.write(action.text, interval=type_int)
             if action.press_enter:
+                refused = self._submit_refused()
+                if refused is not None:
+                    return refused
                 self.backend.press("enter")
             return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
 
         if isinstance(action, ClipboardAction):
+            if action.operation == "paste" and ("\n" in action.text or "\r" in action.text):
+                refused = self._submit_refused()
+                if refused is not None:
+                    return refused
             set_cb = getattr(self.backend, "set_clipboard", copy_text_to_clipboard)
             copied = bool(set_cb(action.text)) if action.text else True
             if action.operation == "paste" and action.text and not copied:
