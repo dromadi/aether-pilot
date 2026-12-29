@@ -141,6 +141,7 @@ aether_pilot/
 ├── actions.py           # Typed PilotAction schema (Browser CDP, Accessibility #id, Vision, MCP, Shell)
 ├── safety.py            # Multi-layer guardrails with ground-truth OS/DOM label & URL scheme verification
 ├── focus.py             # Which program has the keyboard: a terminal, a launcher, an editor or something else
+├── typed_lines.py       # What the agent typed and has not submitted yet, shown before Enter
 ├── own_windows.py       # Keeps the agent away from Aether Pilot's own windows (Allow, Settings)
 ├── audit_log.py         # Secret redactor, 0600 file guard & append-only JSONL audit trail
 ├── config.py            # Atomic 0600 settings + ~/.aether-pilot/.env loading + onboarding state
@@ -152,7 +153,6 @@ aether_pilot/
 ├── mcp_client.py        # Async JSON-RPC 2.0 stdio MCP client with env scrubbing
 ├── mcp_server.py        # MCP server mode: Claude / ChatGPT see and act through the same guardrails
 ├── mcp_setup.py         # Adds Aether Pilot to the Claude Desktop & ChatGPT / Codex config files
-├── typed_lines.py       # What the agent typed and has not submitted yet, shown before Enter
 ├── executor.py          # Cross-platform input executor with Unicode paste fallback & speed profiles
 ├── voice.py             # Thread-safe mic recorder + Local Whisper / Gemini / OpenAI STT
 ├── live.py              # Real-time Gemini Live session: streams screen + mic, speaks, acts, handles interruptions
