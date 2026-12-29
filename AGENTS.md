@@ -5,6 +5,20 @@ lainnya) yang membantu di proyek ini. Baca sampai habis sebelum mengubah apa pun
 pemilik proyek tidak perlu menjelaskan ulang. Kalau isinya berbeda dari kodenya, kodenya
 yang benar: beri tahu pemilik, lalu perbarui berkas ini.
 
+## Catatan kerja wajib untuk semua agen
+
+- Sebelum bekerja, baca [riwayat terbaru](WORKLOG.md) dan periksa perubahan lokal.
+  Sebelum mengusulkan perubahan, ambil `main` terbaru dan pertahankan perubahan agen lain.
+- Tambahkan satu entri ringkas per tugas di atas riwayat. Perbarui saat ada hasil penting
+  dan sebelum serah terima, termasuk jika terblokir. Catat tindakan penting, alasan,
+  hasil tes dan sisa pekerjaan. Tidak perlu menyalin setiap perintah atau log.
+- Jangan hapus catatan agen lain. Jika perlu koreksi, tambahkan catatan baru.
+  Jika akses hanya baca, berikan entri siap salin kepada pemilik.
+- **Repositori ini publik.** Sebelum commit atau push, periksa seluruh perubahan.
+  Jangan cantumkan kunci API, token, kata sandi, email, nama komputer, jalur folder
+  pribadi, info langganan, data pengguna atau cara memanfaatkan celah yang belum ditutup.
+  Ikuti [panduan keamanan](SECURITY.md) untuk laporan sensitif.
+
 ## Proyek ini apa
 
 Aether Pilot adalah aplikasi desktop yang bisa **melihat layar dan mengendalikan komputer**:
