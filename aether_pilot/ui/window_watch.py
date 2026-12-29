@@ -13,7 +13,7 @@ from aether_pilot.own_windows import Rect
 def visible_window_rects() -> list[Rect]:
     """Every window of ours that a click could hit. Call it from the UI thread."""
     return [
-        _mouse_rect(widget)
+        mouse_rect(widget)
         for widget in QApplication.topLevelWidgets()
         if widget.isVisible()
         and not widget.isMinimized()
@@ -22,7 +22,7 @@ def visible_window_rects() -> list[Rect]:
     ]
 
 
-def _mouse_rect(widget: QWidget) -> Rect:
+def mouse_rect(widget: QWidget) -> Rect:
     if sys.platform == "win32" and QApplication.platformName() == "windows":
         import ctypes
         from ctypes import wintypes
@@ -34,6 +34,8 @@ def _mouse_rect(widget: QWidget) -> Rect:
             return rect.left, rect.top, rect.right, rect.bottom
     # Qt scales sizes on a 150% display while a screen keeps its physical origin
     geo, screen = widget.frameGeometry(), widget.screen()
+    if screen is None:  # for a moment, while a display is being disconnected
+        return geo.left(), geo.top(), geo.left() + geo.width(), geo.top() + geo.height()
     origin = screen.geometry()
     scale = 1.0 if sys.platform == "darwin" else screen.devicePixelRatio()
     left = origin.left() + round((geo.left() - origin.left()) * scale)

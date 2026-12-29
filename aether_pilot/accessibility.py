@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from aether_pilot.android import _adb_base, validate_android_serial
-from aether_pilot.platform_utils import windows_no_window_kwargs
+from aether_pilot.platform_utils import child_env, windows_no_window_kwargs
 from aether_pilot.screen import MonitorBounds
 
 
@@ -254,6 +254,7 @@ def capture_android_accessibility(
             errors="replace",
             timeout=6,
             check=False,
+            env=child_env(),
             **windows_no_window_kwargs(),
         )
         xml_out = proc.stdout or ""
@@ -264,6 +265,7 @@ def capture_android_accessibility(
                 capture_output=True,
                 timeout=6,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
             cat_proc = subprocess.run(
@@ -273,6 +275,7 @@ def capture_android_accessibility(
                 errors="replace",
                 timeout=5,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
             xml_out = cat_proc.stdout or ""
@@ -446,6 +449,7 @@ class _JsonLineHelper:
             stderr=subprocess.DEVNULL,
             encoding="utf-8",
             errors="replace",
+            env=child_env(),
             **windows_no_window_kwargs(),
         )
 
@@ -630,6 +634,7 @@ else {
             text=True,
             timeout=5,
             check=False,
+            env=child_env(),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return UIElementSnapshot(source="macos-ax")

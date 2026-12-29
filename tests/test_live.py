@@ -115,6 +115,8 @@ class FakeGemini:
         return f"ws://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
 
     async def _serve(self, ws):
+        if "key" in ws.request.path or not ws.request.headers.get("x-goog-api-key"):
+            self.problems.append("the key belongs in a header, not in the address")
         setup = json.loads(await ws.recv())["setup"]
         self.setups.append(setup)
         if setup["generationConfig"]["responseModalities"] != ["AUDIO"]:
@@ -316,6 +318,30 @@ async def test_live_a_dropped_connection_ends_the_typing(live):
     async with FakeGemini(first, second) as g:
         assert await live(agent, g, goal="x") == "ok"
         assert g.problems == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "ask_user", "question": "Which file?"},  # these two would hang up on the user
+        {"type": "done", "summary": "ok"},
+        {"type": "click", "x": [500, 300], "y": 1},
+        {"type": "call_mcp", "server": "s", "tool": "t", "arguments_json": 5},
+    ],
+)
+async def test_live_conversation_survives_an_action_it_cannot_do(live, action):
+    async def script(g):
+        await g.computer("1", action)
+        await g.until(lambda: "1" in g.results)
+        await g.computer("2", {"type": "press_key", "key": "tab"})
+        await g.until(lambda: "2" in g.results)
+        agent.stop()
+        await asyncio.sleep(5)
+
+    agent = make_agent()
+    async with FakeGemini(script) as g:
+        await live(agent, g)
+        assert "error" in g.results["1"] and "result" in g.results["2"]
 
 
 async def test_live_rejected_setup_fails_once_without_leaking_the_key(live):

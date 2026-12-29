@@ -43,7 +43,7 @@ from aether_pilot.actions import (
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
 from aether_pilot.focus import FocusedWindow, read_focused_window, read_window_at
-from aether_pilot.platform_utils import import_pyautogui, windows_no_window_kwargs
+from aether_pilot.platform_utils import child_env, import_pyautogui, windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
 from aether_pilot.typed_lines import is_pasted, submits
@@ -54,13 +54,6 @@ class UserTakeoverError(RuntimeError):
 
 
 # Sensitive env vars stripped from child `RunShellAction` processes
-_SENSITIVE_ENV_KEYS = {
-    "GEMINI_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENROUTER_API_KEY",
-}
-
 
 _NOTICE_WITHIN = 0.15  # seconds until Stop takes effect inside a long action
 
@@ -74,6 +67,7 @@ def _end_with_children(proc: subprocess.Popen[str]) -> None:
                 [os.path.join(system, "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)],
                 capture_output=True,
                 timeout=10,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
         else:
@@ -139,6 +133,7 @@ def copy_text_to_clipboard(text: str) -> bool:
                 stderr=subprocess.DEVNULL,
                 timeout=3,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
             if proc.returncode == 0:
@@ -347,8 +342,6 @@ class ActionExecutor:
         return None
 
     def _run_shell(self, command: str) -> ExecutionOutcome:
-        # Strip sensitive API keys from child shell environment
-        sanitized_env = {k: v for k, v in os.environ.items() if k not in _SENSITIVE_ENV_KEYS}
         options: dict[str, Any] = windows_no_window_kwargs()
         if os.name != "nt":
             options["start_new_session"] = True  # so that all of it can be ended
@@ -360,7 +353,7 @@ class ActionExecutor:
             stderr=subprocess.PIPE,
             text=True,
             errors="replace",
-            env=sanitized_env,
+            env=child_env(),
             **options,
         )
         deadline = time.monotonic() + 30

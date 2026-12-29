@@ -95,7 +95,7 @@ async def test_verify_provider_connection_cloud_and_redaction():
 
     # Valid Gemini key returns True
     def gemini_ok(request: httpx.Request) -> httpx.Response:
-        assert request.url.params.get("key") == secret
+        assert request.headers["x-goog-api-key"] == secret and secret not in str(request.url)
         return httpx.Response(200, json={"models": []})
 
     ok, msg = await verify_provider_connection_async(

@@ -14,6 +14,16 @@ def is_frozen_app() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+_API_KEY_VARIABLES = {
+    "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY",
+}  # fmt: skip
+
+
+def child_env() -> dict[str, str]:
+    """The environment for every program we start: without the API keys."""
+    return {name: value for name, value in os.environ.items() if name not in _API_KEY_VARIABLES}
+
+
 def windows_no_window_kwargs() -> dict[str, int]:
     """Return subprocess kwargs suppressing console windows on Windows GUI builds."""
     if os.name == "nt":

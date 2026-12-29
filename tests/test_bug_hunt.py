@@ -33,6 +33,8 @@ from aether_pilot.config import UNREADABLE_CONFIG_NAME, AetherConfig
 from aether_pilot.executor import ActionExecutor, PyAutoGUIBackend
 from aether_pilot.mcp_client import MCPError, MCPStdioClient
 from aether_pilot.ocr import parse_tesseract_tsv
+from aether_pilot.providers.gemini import GeminiProvider
+from aether_pilot.providers.gemini_live import parse_live_actions
 from aether_pilot.providers.ollama import OllamaProvider
 from aether_pilot.safety import RiskLevel, SafetyPolicy
 from aether_pilot.screen import MonitorBounds, ScreenCapture
@@ -424,6 +426,43 @@ def test_stop_also_cancels_words_that_are_still_being_transcribed(desktop, monke
         desktop.qt_app.processEvents()
         time.sleep(0.01)
     assert heard == ([] if stopped else ["delete the files"])
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "click", "x": [500, 300], "y": 1},
+        {"type": "drag", "start_x": 1, "start_y": 1, "end_x": float("inf"), "end_y": 1},
+        {"type": "call_mcp", "server": "s", "tool": "t", "arguments_json": 5},
+    ],
+)
+def test_a_malformed_action_is_a_value_error(action):
+    with pytest.raises(ValueError):  # what every caller handles; anything else ended the task
+        parse_live_actions({"actions": [action]})
+
+
+async def test_the_gemini_key_is_not_part_of_an_address(monkeypatch):
+    from aether_pilot import voice
+
+    asked = []
+
+    def answer(request):
+        asked.append((request.headers.get("x-goog-api-key"), "my-key" in str(request.url)))
+        plan = '{"actions": [{"type": "done", "summary": "ok"}]}'
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": plan}]}}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **k: real(**{**k, "transport": httpx.MockTransport(answer)})
+    )
+    await GeminiProvider(api_key="my-key", model="m").plan_step("x", FakeScreen().capture(), [])
+    await voice._transcribe_gemini(b"wav", "my-key", "id")
+    assert asked == [("my-key", False)] * 2
+
+
+def test_mcp_arguments_may_be_an_object():
+    call = {"type": "call_mcp", "server": "s", "tool": "t", "arguments_json": {"a": 1}}
+    assert parse_live_actions({"actions": [call]})[0].arguments == {"a": 1}
 
 
 @pytest.mark.parametrize("content", ['{"gemini_api_key": "my-key",,}', '["my-key"]'])

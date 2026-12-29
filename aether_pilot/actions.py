@@ -118,7 +118,10 @@ def _split_combo(key: str) -> list[str]:
 
 
 def _clamp_norm(value: int | float) -> int:
-    return max(0, min(1000, round(float(value))))
+    try:
+        return max(0, min(1000, round(float(value))))
+    except (TypeError, OverflowError) as exc:  # a list or infinity; callers expect ValueError
+        raise ValueError(f"{value!r} is not a coordinate from 0 to 1000") from exc
 
 
 class ClickAction(BaseModel):

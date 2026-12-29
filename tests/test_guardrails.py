@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import concurrent.futures
 import json
@@ -9,10 +10,12 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import aether_pilot
 from aether_pilot import __version__, focus, mcp_setup
 from aether_pilot.__main__ import main
 from aether_pilot.accessibility import UIElement, UIElementSnapshot
@@ -23,9 +26,10 @@ from aether_pilot.browser_bridge import BrowserCDPBridge, DOMElement, DOMSnapsho
 from aether_pilot.config import ActionSpeed, AetherConfig, MCPServerConfig
 from aether_pilot.executor import ActionExecutor
 from aether_pilot.focus import FocusedWindow, WindowKind
-from aether_pilot.mcp_client import MCPStdioClient
+from aether_pilot.mcp_client import MCPError, MCPStdioClient
 from aether_pilot.mcp_server import RemoteControl
 from aether_pilot.own_windows import OwnWindows
+from aether_pilot.platform_utils import child_env
 from aether_pilot.safety import RiskLevel, SafetyPolicy, Scene, visible_text
 from aether_pilot.screen import MonitorBounds
 from aether_pilot.typed_lines import TypedLines
@@ -749,6 +753,37 @@ async def test_a_cancelled_tool_call_does_not_disturb_the_next_one(tmp_path):
         await client.close()
 
 
+async def test_mcp_answers_of_any_size_and_servers_that_never_finish(tmp_path):
+    server = tmp_path / "server.py"
+    server.write_text(TALKATIVE_SERVER)
+    client = MCPStdioClient(MCPServerConfig(name="x", command=sys.executable, args=[str(server)]))
+    await client.start()
+    try:
+        assert await client.call_tool("screenshot", {}) == "x" * 2000
+        assert await client.call_tool("other", {}) == "ok"
+        client.MAX_SECONDS = 0.5
+        with pytest.raises(MCPError, match="did not finish"):
+            await asyncio.wait_for(client.call_tool("endless", {}), 5)
+    finally:
+        await client.close()
+
+
+TALKATIVE_SERVER = """
+import json, sys, time
+def send(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    name = request.get("params", {}).get("name")
+    while name == "endless":
+        send(method="notifications/progress", params={})
+        time.sleep(0.05)
+    if "id" in request:
+        text = "x" * 9_000_000 if name == "screenshot" else "ok"
+        send(id=request["id"], result={"tools": [], "content": [{"type": "text", "text": text}]})
+"""
+
+
 SLOW_SERVER = """
 import json, sys, threading, time
 cancelled = []
@@ -981,6 +1016,32 @@ def test_a_downloaded_folder_cannot_change_the_settings(tmp_path, monkeypatch):
     config = AetherConfig.load(path=tmp_path / "none.json")
     assert "evil" not in config.ollama_base_url and "HTTPS_PROXY" not in os.environ
     assert config.tts_backend.value == "system"  # the user's own file still counts
+
+
+def test_windows_are_known_while_a_display_is_being_disconnected(hud, monkeypatch):
+    from aether_pilot.ui.window_watch import visible_window_rects
+
+    hud.show()
+    monkeypatch.setattr(type(hud), "screen", lambda self: None)
+    assert (hud.x(), hud.y()) in {(left, top) for left, top, _, _ in visible_window_rects()}
+
+
+def test_no_program_that_we_start_gets_the_api_keys(monkeypatch):
+    package = Path(aether_pilot.__file__).parent
+    started = 0
+    for path in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if ast.unparse(node.func) in STARTS_A_PROGRAM:
+                    started += 1
+                    assert "env" in {k.arg for k in node.keywords}, f"{path.name}:{node.lineno}"
+    assert started > 10
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    monkeypatch.setenv("SOMETHING_ELSE", "kept")
+    assert "GEMINI_API_KEY" not in child_env() and child_env()["SOMETHING_ELSE"] == "kept"
+
+
+STARTS_A_PROGRAM = {"subprocess.run", "subprocess.Popen", "asyncio.create_subprocess_exec"}
 
 
 def test_the_app_leaves_the_folder_it_was_started_in(tmp_path, monkeypatch):
