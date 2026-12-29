@@ -50,6 +50,15 @@ HIDDEN_IMPORTS: list[str] = [
 ]
 
 
+# The build machine has no screen, where importing pynput fails and nothing of it is collected
+LINUX_HIDDEN_IMPORTS: list[str] = [
+    "pynput._util.xorg",
+    "pynput._util.xorg_keysyms",
+    "pynput.keyboard._xorg",
+    "pynput.mouse._xorg",
+]
+
+
 def build_pyinstaller_args(
     platform_name: str,
     entry_script: Path,
@@ -92,7 +101,8 @@ def build_pyinstaller_args(
 
     for pkg in ("aether_pilot", "pynput"):
         args.extend(["--collect-submodules", pkg])
-    for mod in HIDDEN_IMPORTS:
+    on_linux = platform_name not in ("win32", "darwin")
+    for mod in HIDDEN_IMPORTS + (LINUX_HIDDEN_IMPORTS if on_linux else []):
         args.extend(["--hidden-import", mod])
     args.extend(["--collect-data", "livekit.rtc", "--collect-binaries", "livekit.rtc"])
     for mod in EXCLUDED_MODULES:

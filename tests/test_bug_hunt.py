@@ -344,6 +344,15 @@ def test_voice_setting_from_the_config_file_survives_the_dialogs(qt_app):
     assert OnboardingWizard(config)._snapshot_config().tts_backend.value != "off"
 
 
+def test_the_window_says_when_esc_cannot_stop_the_agent(qt_app, monkeypatch):
+    app_module = pytest.importorskip("aether_pilot.ui.app", exc_type=ImportError)
+    monkeypatch.setitem(sys.modules, "pynput", None)  # importing it fails
+    logged = []
+    window = SimpleNamespace(hud=SimpleNamespace(append_log=logged.append))
+    app_module.AetherDesktopApp._start_global_hotkeys(window)
+    assert "Esc twice does not work" in logged[0]
+
+
 def test_ampersands_in_labels_are_shown(qt_app):
     """Qt swallows a single "&" and underlines the next letter instead."""
     from PySide6.QtWidgets import QAbstractButton, QGroupBox

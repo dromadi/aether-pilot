@@ -14,6 +14,17 @@ Letakkan tugas terbaru di atas. Pertahankan catatan agen lain.
 
 ## Riwayat
 
+### 2026-12-29 — Esc dua kali di aplikasi Linux — Claude Code — siap ditinjau
+
+- **Tindakan dan alasan** — Di AppImage v2.2.0, Esc dua kali dan tombol pintas tidak bekerja karena
+  bagian `pynput` untuk Linux tidak ikut terbungkus: mesin pembuatnya tidak punya layar. Bagian itu
+  sekarang disebut satu per satu, proses rilis memeriksanya, dan aplikasi memberi tahu kalau Esc
+  tidak bisa dipakai.
+- **Verifikasi** — Aplikasi hasil build lama dan baru dijalankan di layar virtual. Yang lama
+  mengabaikan Esc, yang baru langsung berhenti. Isi berkas Windows dan macOS v2.2.0 lengkap.
+- **Sisa pekerjaan** — Baru sampai ke pemakai Linux lewat rilis berikutnya. Esc di macOS dan Wayland
+  belum dicoba langsung.
+
 ### 2026-12-29 — Perbaikan keamanan dan bug, PR #4 sampai #7 — Claude Code — di `main`
 
 - **Tindakan dan alasan** — Menutup celah pada pengaman dan memeriksa dua laporan audit dari agen
