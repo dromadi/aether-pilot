@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from aether_pilot.audit_log import enforce_private_permissions
+from aether_pilot.platform_utils import within
 
 Rect = tuple[int, int, int, int]  # left, top, right, bottom in mouse coordinates
 
@@ -45,7 +46,7 @@ class OwnWindows:
         rects = [rect for copy in self._other_copies().values() for rect in copy]
         if self.ask_ui is not None:
             try:
-                rects += await asyncio.wait_for(asyncio.wrap_future(self.ask_ui()), timeout=2.0)
+                rects += await within(asyncio.wrap_future(self.ask_ui()), 2.0)
             except asyncio.TimeoutError:
                 return True  # the window does not respond, so nobody could press Stop either
         return any(

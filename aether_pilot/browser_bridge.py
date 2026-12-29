@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 import httpx
 
 from aether_pilot.audit_log import enforce_private_permissions
-from aether_pilot.platform_utils import child_env
+from aether_pilot.platform_utils import child_env, within
 
 _ALLOWED_CDP_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _ALLOWED_NAV_SCHEMES = {"http", "https"}
@@ -348,7 +348,7 @@ class BrowserCDPBridge:
             ) as ws:
                 await ws.send(json.dumps({"id": req_id, "method": method, "params": params}))
                 while True:
-                    raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
+                    raw = await within(ws.recv(), 12.0)
                     msg = json.loads(raw)
                     if msg.get("id") != req_id:
                         continue

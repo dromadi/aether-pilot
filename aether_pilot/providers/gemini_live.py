@@ -16,6 +16,7 @@ from typing import Any
 
 from aether_pilot.actions import ActionType, PilotAction, parse_action
 from aether_pilot.audit_log import redact_secrets
+from aether_pilot.platform_utils import within
 from aether_pilot.providers.base import ProviderError, build_live_system_prompt
 
 COMPUTER_TOOL = "computer"
@@ -227,7 +228,7 @@ class GeminiLiveSession:
             ) from exc
         await self._send(self.build_setup_payload())
         try:
-            await asyncio.wait_for(self._wait_for_setup(), timeout=20)
+            await within(self._wait_for_setup(), 20)
         except asyncio.TimeoutError as exc:
             raise LiveConnectionLost("Gemini Live did not answer in time.", retryable=True) from exc
 

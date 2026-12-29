@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from aether_pilot.config import MCPServerConfig
-from aether_pilot.platform_utils import child_env
+from aether_pilot.platform_utils import child_env, within
 
 
 class MCPError(RuntimeError):
@@ -108,7 +108,7 @@ class MCPStdioClient:
         if self._proc is not None and self._proc.returncode is None:
             self._proc.terminate()
             try:
-                await asyncio.wait_for(self._proc.wait(), timeout=3.0)
+                await within(self._proc.wait(), 3.0)
             except asyncio.TimeoutError:
                 self._proc.kill()
                 await self._proc.wait()
@@ -145,7 +145,7 @@ class MCPStdioClient:
             await self._proc.stdin.drain()
             limit = self.MAX_SECONDS if method == "tools/call" else self.MAX_START_SECONDS
             try:
-                return await asyncio.wait_for(self._answer_to(req_id, method), limit)
+                return await within(self._answer_to(req_id, method), limit)
             except asyncio.TimeoutError as exc:
                 raise MCPError(
                     f"MCP server '{self.config.name}' did not finish within {limit:.0f} s ({method})."
@@ -178,7 +178,7 @@ class MCPStdioClient:
         assert self._proc is not None and self._proc.stdout is not None
         while True:
             try:
-                line = await asyncio.wait_for(self._read_line(), timeout=20.0)
+                line = await within(self._read_line(), 20.0)
             except asyncio.TimeoutError as exc:
                 raise MCPError(
                     f"Timed out waiting for MCP server '{self.config.name}' ({method})."

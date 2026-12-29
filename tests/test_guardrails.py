@@ -29,7 +29,7 @@ from aether_pilot.focus import FocusedWindow, WindowKind
 from aether_pilot.mcp_client import MCPError, MCPStdioClient
 from aether_pilot.mcp_server import RemoteControl
 from aether_pilot.own_windows import OwnWindows
-from aether_pilot.platform_utils import child_env
+from aether_pilot.platform_utils import child_env, within
 from aether_pilot.safety import RiskLevel, SafetyPolicy, Scene, visible_text
 from aether_pilot.screen import MonitorBounds
 from aether_pilot.typed_lines import TypedLines
@@ -766,6 +766,22 @@ async def test_mcp_answers_of_any_size_and_servers_that_never_finish(tmp_path):
             await asyncio.wait_for(client.call_tool("endless", {}), 5)
     finally:
         await client.close()
+
+
+async def test_a_cancellation_is_never_lost():
+    """On Python 3.10 and 3.11 asyncio.wait_for returns the answer instead."""
+    answer = asyncio.get_running_loop().create_future()
+    waiting = asyncio.ensure_future(within(answer, 5))
+    await asyncio.sleep(0.01)
+    answer.set_result("at the same moment")
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    with pytest.raises(asyncio.TimeoutError):
+        await within(asyncio.sleep(5), 0.01)
+    assert await within(asyncio.sleep(0, "ok"), 5) == "ok"
+    package = Path(aether_pilot.__file__).parent
+    assert not [p.name for p in package.rglob("*.py") if "asyncio.wait_for(" in p.read_text("utf-8")]
 
 
 TALKATIVE_SERVER = """
