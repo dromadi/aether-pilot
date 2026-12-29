@@ -9,6 +9,7 @@ import sys
 import time
 from array import array
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -20,7 +21,8 @@ from aether_pilot.accessibility import UIElement, UIElementSnapshot, _JsonLineHe
 from aether_pilot.actions import AgentPlan, PilotAction, parse_action
 from aether_pilot.agent import AetherAgent, AgentState, EventKind
 from aether_pilot.config import ActionSpeed, AetherConfig
-from aether_pilot.executor import ExecutionOutcome
+from aether_pilot.executor import ActionExecutor, ExecutionOutcome
+from aether_pilot.focus import FocusedWindow
 from aether_pilot.live import LiveRunner
 from aether_pilot.providers import AnthropicProvider, OpenAIProvider
 from aether_pilot.providers import gemini_live as gl
@@ -280,6 +282,40 @@ async def test_live_resumes_after_a_dropped_connection(live):
     async with FakeGemini(first, second) as g:
         assert await live(agent, g, goal="x") == "ok"
         assert [s["sessionResumption"] for s in g.setups] == [{}, {"handle": "h-1"}]
+
+
+async def test_live_a_dropped_connection_ends_the_typing(live):
+    backend, typed = MagicMock(), []
+    backend.position.return_value = (0, 0)
+    backend.focused_window.return_value = FocusedWindow()
+
+    def write(text, interval):
+        time.sleep(0.01 * len(text))
+        typed.append(text)
+
+    async def first(g):
+        await g.computer("1", {"type": "type", "text": "abcde " * 200})
+        await g.until(lambda: typed)
+        await g.ws.close(1011, "internal")
+
+    async def second(g):
+        await g.until(lambda: len(g.texts) == 2)
+        before = len(typed)
+        await g.computer("2", {"type": "press_key", "key": "tab"})  # must not revive it
+        await g.until(lambda: "2" in g.results)
+        await asyncio.sleep(0.4)
+        assert len(typed) == before
+        await g.call("9", "task_done", summary="ok")
+        await asyncio.sleep(5)
+
+    agent = make_agent()
+    agent.config.action_speed = ActionSpeed.BALANCED
+    agent.executor = ActionExecutor(agent.config, backend=backend)
+    agent.executor.interrupted = lambda: agent.interrupted
+    backend.write.side_effect = write
+    async with FakeGemini(first, second) as g:
+        assert await live(agent, g, goal="x") == "ok"
+        assert g.problems == []
 
 
 async def test_live_rejected_setup_fails_once_without_leaking_the_key(live):

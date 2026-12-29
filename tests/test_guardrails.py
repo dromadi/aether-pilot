@@ -24,6 +24,7 @@ from aether_pilot.config import ActionSpeed, AetherConfig, MCPServerConfig
 from aether_pilot.executor import ActionExecutor
 from aether_pilot.focus import FocusedWindow, WindowKind
 from aether_pilot.mcp_client import MCPStdioClient
+from aether_pilot.mcp_server import RemoteControl
 from aether_pilot.own_windows import OwnWindows
 from aether_pilot.safety import RiskLevel, SafetyPolicy, Scene, visible_text
 from aether_pilot.screen import MonitorBounds
@@ -680,6 +681,29 @@ async def test_the_user_can_end_typing_halfway(how):
     assert line.unsure and line.text.startswith("abcde")
     agent.stop()
     await asyncio.wait_for(task, 5)
+    await agent.close()
+
+
+async def test_a_client_that_cancels_a_call_ends_the_typing():
+    desktop = SlowDesktop()
+    agent = AetherAgent(
+        AetherConfig(enable_audit_log=False, enable_ocr_context=False, enable_browser_bridge=False,
+                     enable_accessibility_tree=False),
+        provider=ScriptedProvider([]), screen=FakeScreen(),
+    )  # fmt: skip
+    agent.executor.set_backend(desktop)
+    remote = RemoteControl(agent)
+    call = asyncio.create_task(
+        remote.call("use_computer", {"actions": [type_text("abcde " * 100, False)]})
+    )
+    while desktop.typed < 20:
+        await asyncio.sleep(0.01)
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    before = desktop.typed
+    await remote.call("look_at_screen", {})  # the next call must not revive it
+    await asyncio.sleep(0.4)
+    assert desktop.typed == before < 100
     await agent.close()
 
 

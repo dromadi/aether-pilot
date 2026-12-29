@@ -240,6 +240,15 @@ class AetherAgent:
             waiter.cancel()
             await asyncio.gather(task, waiter, return_exceptions=True)
 
+    async def abandon(self, task: asyncio.Task) -> None:
+        """End work that is under way. Cancelling alone would leave its thread typing."""
+        if not task.done():
+            self.interrupt()
+            await asyncio.wait({task}, timeout=1.0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.clear_interrupt()
+
     async def _begin_run(self, goal: str) -> str:
         """Reset run state; fold an answer to a pending ask_user back into its goal."""
         self._loop = asyncio.get_running_loop()
