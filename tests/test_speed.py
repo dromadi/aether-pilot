@@ -268,6 +268,42 @@ async def test_stop_and_new_instructions_do_not_wait_for_the_model():
     assert [a.type.value for a in agent.executor.done] == ["click", "done"]
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "browser_navigate", "url": "https://slow.test"},
+        {"type": "browser_click", "selector": "a", "label": "Buka"},
+        {"type": "browser_type", "selector": "input", "text": "x"},
+        {"type": "browser_read"},
+    ],
+)
+async def test_stop_does_not_wait_for_a_slow_page(action):
+    started = asyncio.Event()
+
+    class SlowPage(BrowserCDPBridge):
+        async def probe_active_page_ws(self, timeout=0.35):
+            return "ws://page"
+
+        async def _cdp_call(self, ws_url, method, params):
+            started.set()
+            await asyncio.sleep(20)
+
+        async def describe_selector(self, selector):
+            return "Buka"
+
+    writer = SlowWriter(halves(action, DONE))
+    writer.go_on.set()
+    agent = make_agent(writer)
+    agent.browser_bridge = SlowPage()
+    run = asyncio.create_task(agent.run("g"))
+    await asyncio.wait_for(started.wait(), 5)
+    before = len(agent.events)
+    agent.stop()
+    await asyncio.wait_for(run, 2)
+    assert agent.executor.done == []
+    assert not [e for e in agent.events[before:] if e.kind == EventKind.ERROR]
+
+
 async def test_risky_action_in_an_unfinished_plan_still_needs_permission():
     asked = []
 

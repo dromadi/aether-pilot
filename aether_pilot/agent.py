@@ -708,7 +708,7 @@ class AetherAgent:
             ):
                 try:
                     if isinstance(action, BrowserNavigateAction):
-                        msg = await self._acting(
+                        msg = await self._in_browser(
                             self.browser_bridge.navigate(
                                 action.url, launch_if_needed=action.launch_if_needed
                             )
@@ -717,7 +717,7 @@ class AetherAgent:
                         dom_snap = await self.browser_bridge.capture_dom_snapshot()
                         performed_ui_mutation = True
                     elif isinstance(action, BrowserClickAction):
-                        msg = await self._acting(
+                        msg = await self._in_browser(
                             self.browser_bridge.click_dom(
                                 dom_id=action.dom_id, selector=action.selector
                             )
@@ -725,7 +725,7 @@ class AetherAgent:
                         self._page_may_load = True
                         performed_ui_mutation = True
                     elif isinstance(action, BrowserTypeAction):
-                        msg = await self._acting(
+                        msg = await self._in_browser(
                             self.browser_bridge.type_dom(
                                 text=action.text,
                                 dom_id=action.dom_id,
@@ -737,7 +737,9 @@ class AetherAgent:
                         self._page_may_load = action.press_enter
                         performed_ui_mutation = True
                     else:
-                        page_text = await self.browser_bridge.read_page_text(action.max_chars)
+                        page_text = await self._in_browser(
+                            self.browser_bridge.read_page_text(action.max_chars)
+                        )
                         last_observation = page_text[:1500]
                         msg = f"Read {len(page_text)} chars from active browser tab"
 
@@ -745,6 +747,8 @@ class AetherAgent:
                     self.audit.log("browser_action_executed", step=step, action_type=action.type.value, message=msg)
                     self.emit(EventKind.ACTION, msg, step=step)
                 except BrowserBridgeError as exc:
+                    if self.interrupted:
+                        continue
                     last_observation = f"Browser CDP error: {exc}"
                     step_summaries.append(last_observation)
                     self.emit(EventKind.ERROR, str(exc), step=step)
@@ -941,6 +945,13 @@ class AetherAgent:
             return await action
         finally:
             self._screen_before = await look
+
+    async def _in_browser(self, action: Awaitable[str]) -> str:
+        """Use the page. Stop and new instructions do not wait for one that loads slowly."""
+        done = await self.unless_interrupted(self._acting(action))
+        if done is None:
+            raise BrowserBridgeError("Interrupted by the user.")
+        return done
 
     async def _changed_around(self, target: tuple[int, int], frame: ScreenFrame) -> bool:
         """Did anything near this point change while the model was thinking?"""
