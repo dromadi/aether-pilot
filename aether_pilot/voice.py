@@ -372,7 +372,7 @@ async def _transcribe_gemini(wav_bytes: bytes, api_key: str, language: str) -> s
         ],
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(url, params={"key": api_key}, json=payload)
+        resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
     if resp.status_code >= 400:
         raise VoiceError(f"Gemini STT error ({resp.status_code}): {resp.text[:300]}")
     data = resp.json()

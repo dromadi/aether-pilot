@@ -140,6 +140,9 @@ aether_pilot/
 ├── platform_utils.py    # Frozen-binary detection & Windows CREATE_NO_WINDOW subprocess helper
 ├── actions.py           # Typed PilotAction schema (Browser CDP, Accessibility #id, Vision, MCP, Shell)
 ├── safety.py            # Multi-layer guardrails with ground-truth OS/DOM label & URL scheme verification
+├── focus.py             # Which program has the keyboard: a terminal, a launcher, an editor or something else
+├── typed_lines.py       # What the agent typed and has not submitted yet, shown before Enter
+├── own_windows.py       # Keeps the agent away from Aether Pilot's own windows (Allow, Settings)
 ├── audit_log.py         # Secret redactor, 0600 file guard & append-only JSONL audit trail
 ├── config.py            # Atomic 0600 settings + ~/.aether-pilot/.env loading + onboarding state
 ├── doctor.py            # System health, Accessibility, CDP & security self-audit (--doctor)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 
-from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -180,6 +180,7 @@ class OnboardingWizard(QDialog):
         probe_row.addWidget(self.test_btn)
 
         self.probe_status = QLabel("Not tested yet.")
+        self.probe_status.setTextFormat(Qt.TextFormat.PlainText)
         self.probe_status.setWordWrap(True)
         probe_row.addWidget(self.probe_status, stretch=1)
         ai_layout.addLayout(probe_row)

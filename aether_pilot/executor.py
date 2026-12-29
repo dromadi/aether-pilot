@@ -8,13 +8,14 @@ clipboard fallback, macOS/Windows modifier normalization, and user mouse takeove
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Optional, Protocol
+from typing import Any, Optional, Protocol
 
 from aether_pilot.actions import (
     AnnotateAction,
@@ -36,12 +37,16 @@ from aether_pilot.actions import (
     TypeAction,
     WaitAction,
     canonical_key,
+    modifiers_first,
+    normalize_key_for_platform,
 )
 from aether_pilot.android import AndroidADBError, AndroidInputBackend
 from aether_pilot.config import AetherConfig
-from aether_pilot.platform_utils import import_pyautogui, windows_no_window_kwargs
+from aether_pilot.focus import FocusedWindow, read_focused_window, read_window_at
+from aether_pilot.platform_utils import child_env, import_pyautogui, windows_no_window_kwargs
 from aether_pilot.safety import MouseTakeoverDetector
 from aether_pilot.screen import MonitorBounds
+from aether_pilot.typed_lines import is_pasted, submits
 
 
 class UserTakeoverError(RuntimeError):
@@ -49,30 +54,30 @@ class UserTakeoverError(RuntimeError):
 
 
 # Sensitive env vars stripped from child `RunShellAction` processes
-_SENSITIVE_ENV_KEYS = {
-    "GEMINI_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENROUTER_API_KEY",
-}
+
+_NOTICE_WITHIN = 0.15  # seconds until Stop takes effect inside a long action
 
 
-def normalize_key_for_platform(key: str) -> str:
-    """Normalize cross-platform modifier names for pyautogui."""
-    k = canonical_key(key)
-    if sys.platform == "darwin":
-        if k in ("cmd", "super", "meta", "win"):
-            return "command"
-        if k == "alt":
-            return "option"
-    else:
-        if k in ("cmd", "command"):
-            return "ctrl"
-        if k in ("super", "meta"):
-            return "win"
-        if k == "option":
-            return "alt"
-    return k
+def _end_with_children(proc: subprocess.Popen[str]) -> None:
+    """End a shell and everything it started; ending only the shell leaves the command running."""
+    try:
+        if os.name == "nt":
+            system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+            subprocess.run(
+                [os.path.join(system, "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+                env=child_env(),
+                **windows_no_window_kwargs(),
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        proc.kill()
+    try:
+        proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass  # something that left the group still holds the output
 
 
 def primary_modifier_key() -> str:
@@ -128,6 +133,7 @@ def copy_text_to_clipboard(text: str) -> bool:
                 stderr=subprocess.DEVNULL,
                 timeout=3,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
             if proc.returncode == 0:
@@ -222,7 +228,7 @@ class PyAutoGUIBackend:
         if not text:
             return
         # pyautogui.write drops non-ASCII characters; paste via clipboard when non-ASCII
-        if not text.isascii() or "\n" in text:
+        if is_pasted(text):
             if copy_text_to_clipboard(text):
                 time.sleep(0.04)
                 self._pg.hotkey(primary_modifier_key(), "v")
@@ -231,6 +237,12 @@ class PyAutoGUIBackend:
 
     def set_clipboard(self, text: str) -> bool:
         return copy_text_to_clipboard(text)
+
+    def focused_window(self) -> FocusedWindow:
+        return read_focused_window()
+
+    def window_at(self, x: int, y: int) -> FocusedWindow:
+        return read_window_at(x, y)
 
     def press(self, key: str) -> None:
         self._pg.press(self._key(key))
@@ -287,6 +299,9 @@ class ActionExecutor:
         self.on_annotate = on_annotate
         self.on_clear_annotations = on_clear_annotations
         self.last_escape_at = float("-inf")  # when the agent itself last pressed Esc
+        # Asked just before text is submitted: another window may have opened while typing
+        self.may_submit: Optional[Callable[[], bool]] = None
+        self.interrupted: Callable[[], bool] = lambda: False  # the user pressed Stop, for example
 
     @property
     def backend(self) -> InputBackend:
@@ -297,6 +312,70 @@ class ActionExecutor:
     def set_backend(self, backend: Optional[InputBackend]) -> None:
         self._backend = backend
         self.reset_takeover()
+
+    def focused_window(self) -> FocusedWindow:
+        """Which desktop window has the keyboard, as far as this backend can tell."""
+        read = getattr(self.backend, "focused_window", None)
+        return read() if callable(read) else FocusedWindow()
+
+    def window_at(self, x: int, y: int) -> FocusedWindow:
+        read = getattr(self.backend, "window_at", None)
+        return read(x, y) if callable(read) else FocusedWindow()
+
+    def _submit_refused(self) -> Optional[ExecutionOutcome]:
+        if self.may_submit is None or self.may_submit():
+            return None
+        return ExecutionOutcome(
+            False, "Another window took the keyboard, so nothing was submitted. Look again."
+        )
+
+    def _write(self, text: str, interval: float) -> Optional[ExecutionOutcome]:
+        """Type text; Stop and the user's hand on the mouse take effect while it goes in."""
+        whole = isinstance(self.backend, AndroidInputBackend) or is_pasted(text)
+        size = len(text) if whole else max(1, int(_NOTICE_WITHIN / max(interval, 0.002)))
+        for start in range(0, len(text), size or 1):
+            if start:
+                self._check_takeover()
+                if self.interrupted():
+                    return ExecutionOutcome(False, f"Stopped after typing {start} of {len(text)} chars")
+            self.backend.write(text[start : start + size], interval=interval)
+        return None
+
+    def _run_shell(self, command: str) -> ExecutionOutcome:
+        options: dict[str, Any] = windows_no_window_kwargs()
+        if os.name != "nt":
+            options["start_new_session"] = True  # so that all of it can be ended
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            env=child_env(),
+            **options,
+        )
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=_NOTICE_WITHIN)
+                break
+            except subprocess.TimeoutExpired:
+                if self.interrupted():
+                    why = "Shell command stopped by the user"
+                elif time.monotonic() > deadline:
+                    why = "Shell command timed out after 30s"
+                else:
+                    continue
+                _end_with_children(proc)
+                return ExecutionOutcome(ok=False, message=why, shell_output=f"Error: {why}.")
+        combined = (stdout or "") + ("\n" + stderr if stderr else "")
+        return ExecutionOutcome(
+            ok=proc.returncode == 0,
+            message=f"Shell exited with code {proc.returncode}",
+            shell_output=combined.strip()[:2000],
+        )
 
     def reset_takeover(self) -> None:
         self.takeover.reset()
@@ -323,7 +402,7 @@ class ActionExecutor:
         An action that cannot be performed is reported back, so the model can try another way.
         """
         keys = [action.key] if isinstance(action, PressKeyAction) else getattr(action, "keys", [])
-        presses_escape = any(canonical_key(k) in ("esc", "escape") for k in keys)
+        presses_escape = any(canonical_key(k) == "esc" for k in keys)
         try:
             if presses_escape:
                 self.last_escape_at = time.monotonic()
@@ -416,24 +495,38 @@ class ActionExecutor:
             )
 
         if isinstance(action, TypeAction):
+            if submits(action.text):
+                refused = self._submit_refused()  # line breaks submit while the text goes in
+                if refused is not None:
+                    return refused
             if action.clear_before:
                 if isinstance(self.backend, AndroidInputBackend):
                     self.backend.clear_text()
                 else:
                     self.backend.hotkey([primary_modifier_key(), "a"])
                     self.backend.press("backspace")
-            self.backend.write(action.text, interval=type_int)
+            stopped = self._write(action.text, type_int)
+            if stopped is not None:
+                return stopped
             if action.press_enter:
+                refused = self._submit_refused()
+                if refused is not None:
+                    return refused
                 self.backend.press("enter")
             return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
 
         if isinstance(action, ClipboardAction):
+            if action.operation == "paste" and submits(action.text):
+                refused = self._submit_refused()
+                if refused is not None:
+                    return refused
             set_cb = getattr(self.backend, "set_clipboard", copy_text_to_clipboard)
             copied = bool(set_cb(action.text)) if action.text else True
             if action.operation == "paste" and action.text and not copied:
                 # Pasting now would insert whatever was on the clipboard before
-                self.backend.write(action.text, interval=type_int)
-                return ExecutionOutcome(True, f"Typed {len(action.text)} chars")
+                return self._write(action.text, type_int) or ExecutionOutcome(
+                    True, f"Typed {len(action.text)} chars"
+                )
             if action.operation == "paste":
                 self.backend.hotkey([primary_modifier_key(), "v"])
                 return ExecutionOutcome(copied, f"Pasted {len(action.text)} chars from clipboard")
@@ -444,7 +537,7 @@ class ActionExecutor:
             return ExecutionOutcome(True, f"Pressed key '{action.key}'")
 
         if isinstance(action, HotkeyAction):
-            self.backend.hotkey(action.keys)
+            self.backend.hotkey(modifiers_first(action.keys))
             return ExecutionOutcome(True, f"Pressed hotkey {'+'.join(action.keys)}")
 
         if isinstance(action, ScrollAction):
@@ -471,34 +564,7 @@ class ActionExecutor:
             return ExecutionOutcome(True, "Cleared on-screen annotations")
 
         if isinstance(action, RunShellAction):
-            # Strip sensitive API keys from child shell environment
-            sanitized_env = {
-                k: v for k, v in os.environ.items() if k not in _SENSITIVE_ENV_KEYS
-            }
-            try:
-                proc = subprocess.run(
-                    action.command,
-                    shell=True,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=30,
-                    env=sanitized_env,
-                    **windows_no_window_kwargs(),
-                )
-            except subprocess.TimeoutExpired:
-                return ExecutionOutcome(
-                    ok=False,
-                    message="Shell command timed out after 30s",
-                    shell_output="Error: command timed out after 30 seconds.",
-                )
-            combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-            combined = combined.strip()[:2000]
-            return ExecutionOutcome(
-                ok=proc.returncode == 0,
-                message=f"Shell exited with code {proc.returncode}",
-                shell_output=combined,
-            )
+            return self._run_shell(action.command)
 
         if isinstance(action, AskUserAction):
             return ExecutionOutcome(

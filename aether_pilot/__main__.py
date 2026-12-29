@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import multiprocessing
+import os
 import sys
+from pathlib import Path
 
 from aether_pilot import __app_name__, __version__
 from aether_pilot.agent import AetherAgent, AgentEvent
@@ -180,6 +183,10 @@ async def _run_cli(
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    # An MCP client starts us in the folder the user opened there, which may be someone else's.
+    # Windows also looks for programs (adb, npx, ...) in the current folder first.
+    with contextlib.suppress(OSError):
+        os.chdir(Path.home())
     mcp_streams = None
     if args.mcp:
         from aether_pilot.mcp_server import take_stdio

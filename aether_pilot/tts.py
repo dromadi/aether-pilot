@@ -18,7 +18,7 @@ import threading
 from typing import Optional
 
 from aether_pilot.config import AetherConfig, TTSBackend
-from aether_pilot.platform_utils import windows_no_window_kwargs
+from aether_pilot.platform_utils import child_env, windows_no_window_kwargs
 
 
 def is_system_tts_available() -> bool:
@@ -36,21 +36,24 @@ class JarvisSpeaker:
         self.config = config
         self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
+        self._turn = 0  # changes when speech that has not begun yet must stay silent
 
     def reload_config(self, config: AetherConfig) -> None:
         self.config = config
         if config.tts_backend == TTSBackend.OFF:
             self.stop()
 
-    def stop(self) -> None:
+    def stop(self) -> int:
         """Immediately interrupt any ongoing speech (barge-in / emergency stop)."""
         with self._lock:
+            self._turn += 1
             if self._proc is not None and self._proc.poll() is None:
                 try:
                     self._proc.terminate()
                 except OSError:
                     pass
             self._proc = None
+            return self._turn
 
     def speak(self, text: str) -> None:
         """Speak a short status update asynchronously if TTS is enabled."""
@@ -59,24 +62,29 @@ class JarvisSpeaker:
             return
 
         # Cancel any older unfinished utterance before speaking the new one
-        self.stop()
+        turn = self.stop()
         cmd = self._build_system_command(cleaned[:280])
         if not cmd:
             return
 
         def _runner() -> None:
+            with self._lock:
+                if turn != self._turn:
+                    return  # stopped or replaced before it began
+                try:
+                    proc = self._proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        env=child_env(),
+                        **windows_no_window_kwargs(),
+                    )
+                except OSError:
+                    return
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    **windows_no_window_kwargs(),
-                )
-                with self._lock:
-                    self._proc = proc
-                proc.wait(timeout=20)
-            except Exception:
-                self.stop()
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
         threading.Thread(target=_runner, daemon=True).start()
 

@@ -25,7 +25,15 @@ def server_command() -> tuple[str, list[str]]:
         return os.environ["APPIMAGE"], ["--mcp"]
     if is_frozen_app():
         return sys.executable, ["--mcp"]
-    return sys.executable, ["-m", "aether_pilot", "--mcp"]
+    # The client starts this in the folder the user opened there. Python would import modules
+    # from it first, so a downloaded project with its own "json.py" could run code.
+    if sys.version_info >= (3, 11):
+        return sys.executable, ["-P", "-m", "aether_pilot", "--mcp"]
+    start = (
+        "import sys; sys.path[:] = filter(None, sys.path); "
+        "from aether_pilot.__main__ import main; sys.exit(main())"
+    )
+    return sys.executable, ["-c", start, "--mcp"]
 
 
 def claude_config_paths() -> list[Path]:

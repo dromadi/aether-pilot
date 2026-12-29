@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from aether_pilot.android import _adb_base, validate_android_serial
-from aether_pilot.platform_utils import windows_no_window_kwargs
+from aether_pilot.platform_utils import child_env, windows_no_window_kwargs
 from aether_pilot.screen import MonitorBounds
 
 
@@ -254,6 +254,7 @@ def capture_android_accessibility(
             errors="replace",
             timeout=6,
             check=False,
+            env=child_env(),
             **windows_no_window_kwargs(),
         )
         xml_out = proc.stdout or ""
@@ -264,6 +265,7 @@ def capture_android_accessibility(
                 capture_output=True,
                 timeout=6,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
             cat_proc = subprocess.run(
@@ -273,6 +275,7 @@ def capture_android_accessibility(
                 errors="replace",
                 timeout=5,
                 check=False,
+                env=child_env(),
                 **windows_no_window_kwargs(),
             )
             xml_out = cat_proc.stdout or ""
@@ -319,8 +322,8 @@ def _normalize_desktop_rect(
     return nx, ny, nw, nh
 
 
-# Loads UI Automation once, then answers one JSON line per request line (our own PID, whose
-# windows are skipped so the agent looks at the user's app instead of its own HUD).
+# Loads UI Automation once, then answers one JSON line per request line: "focus", or our own PID,
+# whose windows are skipped so the agent looks at the user's app instead of its own HUD.
 _WINDOWS_UIA_SCRIPT = r"""
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
@@ -359,6 +362,16 @@ public class AetherWin {
         for (h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2))
             if (Usable(h, own)) return h;
         return IntPtr.Zero;
+    }
+    // The control that Enter or Space would press
+    public static Hashtable Focus() {
+        Hashtable reply = new Hashtable();
+        reply["name"] = ""; reply["error"] = "";
+        AutomationElement el = AutomationElement.FocusedElement;
+        if (el == null) return reply;
+        ControlType kind = el.Current.ControlType;
+        if (kind != ControlType.Edit && kind != ControlType.Document) reply["name"] = el.Current.Name ?? "";
+        return reply;
     }
     static readonly Condition Wanted = MakeCondition();
     static Condition MakeCondition() {
@@ -404,7 +417,7 @@ public class AetherWin {
 '@
 [void][AetherWin]::SetProcessDPIAware()
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-    try { $reply = [AetherWin]::Read([uint32]$line) }
+    try { $reply = if ($line -eq "focus") { [AetherWin]::Focus() } else { [AetherWin]::Read([uint32]$line) } }
     catch { $reply = @{ title=""; items=@(); error="$_" } }
     [Console]::Out.WriteLine(($reply | ConvertTo-Json -Compress -Depth 4))
     [Console]::Out.Flush()
@@ -436,6 +449,7 @@ class _JsonLineHelper:
             stderr=subprocess.DEVNULL,
             encoding="utf-8",
             errors="replace",
+            env=child_env(),
             **windows_no_window_kwargs(),
         )
 
@@ -620,6 +634,7 @@ else {
             text=True,
             timeout=5,
             check=False,
+            env=child_env(),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return UIElementSnapshot(source="macos-ax")
@@ -775,6 +790,24 @@ def _parse_desktop_json_items(
         window_title=str(payload.get("title") or ""),
         elements=elements,
     )
+
+
+def focused_control_name() -> str:
+    """Name of the control that Enter or Space would press ("" when unknown or a text field)."""
+    if sys.platform != "win32":
+        return ""
+    if detect_desktop_accessibility_backend() == "windows-uiautomation":
+        try:
+            import uiautomation as auto  # type: ignore[import-not-found]
+
+            control = auto.GetFocusedControl()
+            if control is None or control.ControlTypeName in ("EditControl", "DocumentControl"):
+                return ""
+            return str(control.Name or "")
+        except Exception:
+            return ""
+    reply = _WINDOWS_HELPER.request("focus") or {}
+    return str(reply.get("name") or "")
 
 
 def warm_up_accessibility() -> None:

@@ -8,6 +8,7 @@ Loads settings from (in ascending precedence):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -16,9 +17,10 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from aether_pilot.audit_log import enforce_private_permissions
+from aether_pilot.platform_utils import is_frozen_app
 
 
 class ProviderName(str, Enum):
@@ -113,8 +115,24 @@ RETIRED_MODELS: dict[str, str] = {
 }
 
 
+UNREADABLE_CONFIG_NAME = "config.broken.json"
+
+
 def default_config_path() -> Path:
     return Path.home() / ".aether-pilot" / "config.json"
+
+
+def _env_files() -> list[Path]:
+    """The `.env` files that belong to the user.
+
+    Never the current folder: whoever made that folder could send the API key and the screen
+    elsewhere with a proxy or server address of their own.
+    """
+    files = [Path.home() / ".aether-pilot" / ".env"]
+    source = Path(__file__).resolve().parent.parent
+    if not is_frozen_app() and (source / "pyproject.toml").is_file():
+        files.insert(0, source / ".env")  # a source checkout, for development
+    return files
 
 
 class AetherConfig(BaseModel):
@@ -173,6 +191,8 @@ class AetherConfig(BaseModel):
     live_model: str = "gemini-live-1"
     live_headphones: bool = False  # keep listening while the agent talks (needs headphones)
     custom_instructions: str = ""
+
+    _was_unreadable: bool = PrivateAttr(default=False)  # the file, when these were loaded
 
     def all_secrets(self) -> tuple[str, ...]:
         return tuple(
@@ -243,19 +263,25 @@ class AetherConfig(BaseModel):
     @classmethod
     def load(cls, path: Optional[Path] = None, load_env: bool = True) -> AetherConfig:
         if load_env:
-            load_dotenv(override=False)
-            load_dotenv(Path.home() / ".aether-pilot" / ".env", override=False)
+            for env_file in _env_files():
+                load_dotenv(env_file, override=False)
 
         data: dict = {}
+        unreadable = False
         target = path or default_config_path()
         if target.exists():
             enforce_private_permissions(target, is_dir=False)
             try:
                 data = json.loads(target.read_text(encoding="utf-8-sig"))
-            except (ValueError, OSError):
-                data = {}
+            except OSError:
+                pass
+            except ValueError:
+                data = None  # type: ignore[assignment]
             if not isinstance(data, dict):
-                data = {}
+                data, unreadable = {}, True
+                # A typing mistake in the file must not cost the user the API keys in it
+                with contextlib.suppress(OSError):
+                    os.replace(target, target.with_name(UNREADABLE_CONFIG_NAME))
 
         # Overlay environment variables if present
         env_map = {
@@ -296,7 +322,9 @@ class AetherConfig(BaseModel):
         # One bad value (hand edit, older version) must not keep the app from starting
         while True:
             try:
-                return cls.model_validate(data)
+                config = cls.model_validate(data)
+                config._was_unreadable = unreadable
+                return config
             except ValidationError as exc:
                 bad = {str(err["loc"][0]) for err in exc.errors() if err["loc"]} & data.keys()
                 if not bad:

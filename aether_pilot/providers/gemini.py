@@ -67,7 +67,7 @@ class GeminiProvider(BaseProvider):
 
         data = await self._post_plan(
             url,
-            params={"key": self.api_key},
+            headers={"x-goog-api-key": self.api_key},  # an address ends up in logs more easily
             json_payload=payload,
             brief={
                 "generationConfig": {
