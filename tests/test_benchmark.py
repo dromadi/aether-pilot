@@ -77,6 +77,7 @@ def test_answer_matching():
 class _FakeAgent:
     def __init__(self, act, **_):
         self.act, self.state, self.stopped = act, AgentState.RUNNING, False
+        self.timings = {"model": 1.0}
 
     async def run(self, _goal):
         return await self.act(self)

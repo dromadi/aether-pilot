@@ -2,89 +2,56 @@
 
 from __future__ import annotations
 
-from aether_pilot.actions import AgentPlan
-from aether_pilot.providers.base import (
-    BaseProvider,
-    StepHistoryItem,
-    build_system_prompt,
-    build_user_prompt,
-    extract_plan_from_text,
-)
+from typing import Any
+
+from aether_pilot.providers.base import HttpPlanProvider, PlanRequest
 from aether_pilot.screen import ScreenFrame
 
 
-class AnthropicProvider(BaseProvider):
+class AnthropicProvider(HttpPlanProvider):
     """Calls Anthropic Messages API with JPEG vision blocks, pooling & retries."""
 
     name = "anthropic"
     API_URL = "https://api.anthropic.com/v1/messages"
     API_VERSION = "2023-06-01"
 
-    async def plan_step(
-        self,
-        goal: str,
-        frame: ScreenFrame,
-        history: list[StepHistoryItem],
-        steering_notes: list[str] | None = None,
-        custom_instructions: str = "",
-        allow_shell: bool = False,
-        mcp_tools_doc: str = "",
-        ocr_context: str = "",
-        screen_unchanged: bool = False,
-    ) -> AgentPlan:
-        self._require_key()
-        system_prompt = build_system_prompt(custom_instructions, allow_shell, mcp_tools_doc)
-        user_prompt = build_user_prompt(
-            goal=goal,
-            history=history,
-            steering_notes=steering_notes or [],
-            monitor_width=frame.monitor.width,
-            monitor_height=frame.monitor.height,
-            ocr_context=ocr_context,
-            screen_unchanged=screen_unchanged,
-        )
-
-        headers = {
-            "x-api-key": self.api_key,
-            "anthropic-version": self.API_VERSION,
-            "content-type": "application/json",
-        }
-        payload = {
-            "model": self.model,
-            "max_tokens": 4096,
-            "system": system_prompt,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": frame.base64_jpeg,
-                            },
-                        },
-                        {"type": "text", "text": user_prompt},
-                    ],
-                }
-            ],
-        }
-
-        data = await self._post_plan(
-            self.API_URL,
-            headers=headers,
-            json_payload=payload,
+    def _build_request(self, system_prompt: str, user_prompt: str, frame: ScreenFrame) -> PlanRequest:
+        image = {"type": "base64", "media_type": "image/jpeg", "data": frame.base64_jpeg}
+        return PlanRequest(
+            url=self.API_URL,
+            headers={
+                "x-api-key": self.api_key,
+                "anthropic-version": self.API_VERSION,
+                "content-type": "application/json",
+            },
+            payload={
+                "model": self.model,
+                "max_tokens": 4096,
+                # The instructions are the same in every step, so let the server reuse them
+                "system": [
+                    {
+                        "type": "text",
+                        "text": system_prompt,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image", "source": image},
+                            {"type": "text", "text": user_prompt},
+                        ],
+                    }
+                ],
+            },
             brief={"output_config": {"effort": "low"}},
+            stream_payload={"stream": True},
         )
-        try:
-            text_blocks = [
-                block["text"]
-                for block in data.get("content", [])
-                if block.get("type") == "text"
-            ]
-            text = "\n".join(text_blocks)
-        except (KeyError, TypeError) as exc:
-            raise self._safe_error(f"Unexpected Anthropic response shape: {data}") from exc
 
-        return extract_plan_from_text(text)
+    def _answer_text(self, data: dict[str, Any]) -> str:
+        return "\n".join(b["text"] for b in data.get("content", []) if b.get("type") == "text")
+
+    def _delta_text(self, event: dict[str, Any]) -> str:
+        delta = event.get("delta") or {}
+        return str(delta.get("text") or "") if delta.get("type") == "text_delta" else ""

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
 
 from aether_pilot.agent import AgentState
 from aether_pilot.config import ActionSpeed, AetherConfig, TargetMode, TTSBackend
+from aether_pilot.screen import Area
+from aether_pilot.ui.window_watch import mouse_rect
 
 _HUD_STYLESHEET = """
 QWidget#HudCard {
@@ -132,6 +134,7 @@ class FloatingHUD(QWidget):
         self._place_before: tuple[QPoint, QPoint] | None = None  # to return to after a question
         self._drag_pos: QPoint | None = None
         self._state = AgentState.IDLE
+        self.screen_area: Area | None = None  # read by the agent's thread
 
         # Showing a question must not send what the user is typing elsewhere to our buttons
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -498,6 +501,18 @@ class FloatingHUD(QWidget):
             self.confirm_more.setVisible(True)
 
     # Allow dragging the frameless HUD anywhere on screen
+    def _note_area(self) -> None:
+        """Keep `screen_area` up to date, in the coordinates that the mouse uses."""
+        self.screen_area = mouse_rect(self) if self.isVisible() else None
+
+    def event(self, event) -> bool:
+        handled = super().event(event)
+        if event.type() in (
+            QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide
+        ):
+            self._note_area()
+        return handled
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()

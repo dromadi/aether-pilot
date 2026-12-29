@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -342,6 +344,19 @@ def test_voice_setting_from_the_config_file_survives_the_dialogs(qt_app):
     assert OnboardingWizard(config)._snapshot_config().tts_backend.value != "off"
 
 
+def test_ampersands_in_labels_are_shown(qt_app):
+    """Qt swallows a single "&" and underlines the next letter instead."""
+    from PySide6.QtWidgets import QAbstractButton, QGroupBox
+
+    from aether_pilot.ui.onboarding import OnboardingWizard
+    from aether_pilot.ui.settings_dialog import SettingsDialog
+
+    for window in (SettingsDialog(AetherConfig()), OnboardingWizard(AetherConfig())):
+        texts = [b.text() for b in window.findChildren(QAbstractButton)]
+        texts += [b.title() for b in window.findChildren(QGroupBox)]
+        assert [t for t in texts if "&" in t.replace("&&", "")] == []
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS uses points for mouse and drawing alike")
 def test_overlay_marks_the_right_spot_on_a_scaled_display(qt_app, monkeypatch):
     from PySide6.QtCore import QRect
@@ -361,6 +376,69 @@ def test_overlay_marks_the_right_spot_on_a_scaled_display(qt_app, monkeypatch):
     assert overlay._pending_target[:2] == (2020, 100)
 
 
+def test_click_marks_are_reported_only_while_they_are_visible(qt_app, monkeypatch):
+    from aether_pilot.ui import overlay as module
+
+    monkeypatch.setattr(module, "exclude_from_capture", lambda window: False)
+    overlay = module.ScreenOverlay()
+    overlay.add_click_ripple(500, 400, "Buka")
+    [(left, top, right, bottom)] = overlay.active_marks
+    assert left < 500 < right and top < 400 < bottom
+    overlay._ripples[0].created_at -= 5
+    overlay._tick()
+    assert overlay.active_marks == ()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows can leave a window out")
+def test_our_marks_do_not_appear_in_screenshots():
+    """Needs a real desktop, so it runs outside of the offscreen Qt of the other tests."""
+    script = """
+import mss
+from PySide6.QtWidgets import QApplication
+from aether_pilot.actions import AnnotateAction
+from aether_pilot.screen import MonitorBounds
+from aether_pilot.ui.overlay import ScreenOverlay
+app = QApplication([])
+overlay = ScreenOverlay()
+size = app.primaryScreen().size()
+overlay.add_annotation(
+    AnnotateAction(x=500, y=500, width=400, height=400, color="#FF00FF"),
+    MonitorBounds(0, 0, size.width(), size.height()),
+)
+def pink():
+    for _ in range(50):
+        app.processEvents()
+        app.thread().msleep(10)
+    with mss.mss() as sct:
+        shot = sct.grab(sct.monitors[1])
+    return sum(p == (255, 0, 255) for row in shot.pixels for p in row)
+overlay.show()
+hidden = pink()
+import ctypes
+user32 = ctypes.WinDLL("user32")
+user32.SetWindowDisplayAffinity.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+user32.SetWindowDisplayAffinity(int(overlay.winId()), 0)
+print(overlay._captured, hidden, pink() > 500)
+"""
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert done.stdout.split() == ["False", "0", "True"], done.stderr
+
+
+def test_the_window_survives_a_display_being_disconnected(qt_app, monkeypatch):
+    from aether_pilot.ui.hud import FloatingHUD
+
+    hud = FloatingHUD(AetherConfig())
+    hud.show()
+    before = hud.screen_area
+    monkeypatch.setattr(FloatingHUD, "screen", lambda self: None)
+    hud._note_area()
+    assert before is not None and hud.screen_area == before
+    hud.close()
+
+
 @pytest.fixture
 def desktop(qt_app, monkeypatch, tmp_path):
     from aether_pilot.ui import app as module
@@ -370,6 +448,17 @@ def desktop(qt_app, monkeypatch, tmp_path):
     app = module.AetherDesktopApp(AetherConfig(provider="ollama", enable_audit_log=False))
     yield app
     app.shutdown()
+
+
+def test_agent_knows_where_our_own_window_is(desktop):
+    desktop.hud.show()
+    desktop.hud.move(40, 30)
+    left, top, right, bottom = desktop.agent.screen.own_window()
+    assert (left, top) == (40, 30) and right - left == desktop.hud.width() and bottom > top
+    desktop.agent.reload_config(desktop.config)  # Settings were saved: a new screen object
+    assert desktop.agent.screen.own_window() == (left, top, right, bottom)
+    desktop.hud.hide()
+    assert desktop.agent.screen.own_window() is None
 
 
 def test_command_given_right_after_stop_runs_as_a_new_task(desktop):
@@ -559,10 +648,66 @@ async def test_a_browser_that_starts_slowly_is_waited_for(monkeypatch, tmp_path)
     assert await bridge.launch_browser() == "ws://ready"
 
 
+@pytest.fixture
+def browser_on_port(monkeypatch, tmp_path):
+    """Pretend that a browser answers on one port only; starting another one hands over to it."""
+    from aether_pilot import browser_bridge as module
+
+    state = SimpleNamespace(port=0, started=[])
+
+    async def probe(self, timeout=0):
+        return f"ws://{self.port}" if self.port == state.port else None
+
+    def start(cmd, **_):
+        state.started.append(cmd)
+        return SimpleNamespace(poll=lambda: 0 if state.port else None)
+
+    monkeypatch.setattr(BrowserCDPBridge, "probe_active_page_ws", probe)
+    monkeypatch.setattr(module, "find_chromium_binary", lambda: "browser")
+    monkeypatch.setattr(module.subprocess, "Popen", start)
+    monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
+    return state
+
+
+async def test_browser_left_open_on_another_port_is_used_again(browser_on_port, monkeypatch):
+    first = BrowserCDPBridge(port=9333)
+    launch = asyncio.create_task(first.launch_browser())
+    await asyncio.sleep(0.1)
+    browser_on_port.port = 9333
+    assert await launch == "ws://9333"
+
+    later, called = BrowserCDPBridge(port=9222), []
+
+    async def call(ws_url, method, params):
+        called.append((ws_url, method))
+        return {"result": {"value": "complete"}}
+
+    monkeypatch.setattr(later, "_cdp_call", call)
+    await later.navigate("https://example.com")
+    assert called[0] == ("ws://9333", "Page.navigate")
+    assert len(browser_on_port.started) == 1
+
+    browser_on_port.port = 0  # the window was closed: the usual port again
+    assert await BrowserCDPBridge(port=9222)._find_open_browser() is None
+
+
+async def test_browser_that_cannot_be_controlled_is_reported_soon(browser_on_port, monkeypatch):
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr("aether_pilot.browser_bridge.asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr("aether_pilot.browser_bridge.time", SimpleNamespace(monotonic=lambda: now))
+    browser_on_port.port = 1  # open, but not on a port that we know
+    with pytest.raises(BrowserBridgeError, match="Close that window"):
+        await BrowserCDPBridge(port=9222).launch_browser()
+    assert now < 12
+
+
 @pytest.mark.skipif(not shutil.which("chromium"), reason="needs a chromium binary")
 async def test_enter_handled_by_the_page_is_not_submitted_twice(tmp_path):
-    import subprocess
-
     page = (
         "data:text/html,<form onsubmit='n++;return false'><input id=a></form><script>n=0;"
         "a.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();n++}}</script>"

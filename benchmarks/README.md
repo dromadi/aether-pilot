@@ -9,7 +9,7 @@ Kode dan angka diacak setiap kali, jadi jawaban tidak bisa ditebak.
 Butuh Python 3.10+ dan Git. API key diambil dari Settings Aether Pilot.
 
 ```powershell
-git clone -b claude/modest-bell-2xdnbj https://github.com/dromadi/aether-pilot.git
+git clone https://github.com/dromadi/aether-pilot.git
 cd aether-pilot
 python -m venv .venv
 .venv\Scripts\python -m pip install -e .
@@ -29,6 +29,17 @@ tidak dihitung.
 .venv\Scripts\python benchmarks\run_benchmark.py --repeat 3                 # mode biasa
 .venv\Scripts\python benchmarks\run_benchmark.py --repeat 3 --speed fast    # AI berpikir singkat
 .venv\Scripts\python benchmarks\run_benchmark.py --repeat 3 --live          # real-time, butuh API key Gemini
+```
+
+## Mengukur kecepatan tanpa API key
+
+`measure_speed.py` memakai browser, mouse, dan keyboard sungguhan, tetapi AI-nya tiruan yang
+selalu berpikir dan menulis dengan kecepatan sama. Jadi yang terukur adalah waktu yang terbuang di
+Aether Pilot sendiri, bukan kepintaran atau kecepatan AI asli. Jangan sentuh mouse selama berjalan.
+
+```powershell
+.venv\Scripts\python benchmarks\measure_speed.py            # lewat sambungan browser
+.venv\Scripts\python benchmarks\measure_speed.py --mouse    # lewat mouse dan keyboard
 ```
 
 ## Membandingkan dengan agen lain
@@ -58,6 +69,8 @@ Agen itu harus berjalan di komputer yang sama, karena halaman uji hanya bisa dib
 
 - Hasil tersimpan di `benchmarks/results/` (CSV dan ringkasan). File uji ada di
   `AetherBench` di folder user; hapus sendiri kalau sudah tidak perlu.
+- Setelah tiap tugas tampil lama waktu untuk `looking` (membaca layar), `model` (menunggu AI), dan
+  `screen` (menunggu layar tenang). Untuk tugas biasa, angka ini juga dicatat di `audit.jsonl`.
 - Pakai `--repeat 3` atau lebih. Sekali jalan terlalu dipengaruhi keberuntungan.
 - Setiap langkah memanggil API AI, jadi ada biayanya. Mulai dari satu tugas.
 - Waktu mode manual ikut memuat kecepatanmu menekan Enter, jadi selisih beberapa detik

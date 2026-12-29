@@ -189,7 +189,7 @@ class AetherConfig(BaseModel):
     whisper_model_size: str = "base"
     voice_language: str = "id"
     live_model: str = "gemini-live-1"
-    live_headphones: bool = False  # keep listening while the agent talks (needs headphones)
+    live_headphones: bool = False  # the microphone cannot hear the agent, so do not remove echo
     custom_instructions: str = ""
 
     _was_unreadable: bool = PrivateAttr(default=False)  # the file, when these were loaded
@@ -229,12 +229,16 @@ class AetherConfig(BaseModel):
         )
 
     def speed_profile(self) -> dict[str, float]:
-        """Return cursor duration and post-action pause for the active speed."""
+        """Return the pace of the active speed, in seconds.
+
+        After an action the agent looks again once the screen has been still for `quiet`, or
+        after `post_delay` if nothing moved at all.
+        """
         if self.action_speed == ActionSpeed.DELIBERATE:
-            return {"move_duration": 0.45, "type_interval": 0.04, "post_delay": 0.65}
+            return {"move_duration": 0.45, "type_interval": 0.04, "post_delay": 0.65, "quiet": 0.25}
         if self.action_speed == ActionSpeed.FAST:
-            return {"move_duration": 0.08, "type_interval": 0.005, "post_delay": 0.12}
-        return {"move_duration": 0.22, "type_interval": 0.015, "post_delay": 0.30}
+            return {"move_duration": 0.08, "type_interval": 0.005, "post_delay": 0.12, "quiet": 0.08}
+        return {"move_duration": 0.22, "type_interval": 0.015, "post_delay": 0.30, "quiet": 0.15}
 
     def save(self, path: Optional[Path] = None) -> Path:
         """Atomically persist config with strict 0600 owner-only file permissions."""

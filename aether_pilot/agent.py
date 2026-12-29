@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
-from typing import TYPE_CHECKING, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from aether_pilot.accessibility import (
     UIElementSnapshot,
@@ -31,6 +32,7 @@ from aether_pilot.accessibility import (
 from aether_pilot.actions import (
     AgentPlan,
     AnnotateAction,
+    AskUserAction,
     BrowserClickAction,
     BrowserNavigateAction,
     BrowserReadAction,
@@ -39,6 +41,7 @@ from aether_pilot.actions import (
     ClearAnnotationsAction,
     ClickAction,
     ClickElementAction,
+    DoneAction,
     DoubleClickAction,
     DragAction,
     LongPressAction,
@@ -74,8 +77,10 @@ from aether_pilot.providers import (
     StepHistoryItem,
     create_provider,
 )
+from aether_pilot.providers.base import stream_of
+from aether_pilot.providers.streaming import PlanStream
 from aether_pilot.safety import RiskLevel, SafetyPolicy, SafetyVerdict, Scene
-from aether_pilot.screen import ScreenCapture, ScreenFrame
+from aether_pilot.screen import Glance, ScreenCapture, ScreenFrame
 from aether_pilot.tts import JarvisSpeaker
 from aether_pilot.typed_lines import TypedLines, enters_text, moves_keyboard, pressed_keys
 
@@ -125,6 +130,8 @@ ConfirmCallback = Callable[[PilotAction, str], Awaitable[bool]]
 
 class AetherAgent:
     """Orchestrates screen vision, Accessibility Tree, Browser CDP, OCR, AI, MCP, TTS, and safety."""
+
+    MAX_SETTLE_SECONDS = 1.5
 
     def __init__(
         self,
@@ -180,6 +187,11 @@ class AetherAgent:
         self._pending_question: Optional[tuple[str, str]] = None  # (goal, question)
         self._retired: list[Callable[[], Awaitable[None]]] = []
         self.live: Optional[LiveRunner] = None  # set while a live session runs
+        self.timings: dict[str, float] = {}  # seconds spent per kind of work in this run
+        self._screen_before: Optional[Glance] = None  # just before the last action
+        self._page_may_load = False
+        self._always_moving = False
+        self._had_trouble = False  # something went wrong since the model last looked
 
     def _on_loop(self, fn: Callable[[], None]) -> None:
         """Run `fn` on the agent loop. asyncio.Event is not thread-safe: setting it from
@@ -258,6 +270,7 @@ class AetherAgent:
         self._resume_event.set()
         self.typed.new_task()
         self.executor.reset_takeover()
+        self.timings = {}
         await self._close_retired()
         if self._pending_question is not None:
             prev_goal, question = self._pending_question
@@ -313,7 +326,8 @@ class AetherAgent:
             self._retired.append(self._provider.aclose)
         self._provider = None
 
-        self.screen = self._build_screen(config)
+        previous, self.screen = self.screen, self._build_screen(config)
+        self.screen.own_window, self.screen.own_marks = previous.own_window, previous.own_marks
         self.executor.config = config
         if config.target_mode == TargetMode.ANDROID:
             if prev_target != TargetMode.ANDROID or prev_serial != config.android_serial:
@@ -343,7 +357,6 @@ class AetherAgent:
     def provider(self) -> BaseProvider:
         if self._provider is None:
             self._provider = create_provider(self.config)
-        self._provider.fast = self.config.action_speed == ActionSpeed.FAST
         return self._provider
 
     async def close(self) -> None:
@@ -366,6 +379,8 @@ class AetherAgent:
     ) -> None:
         if state is not None:
             self.state = state
+        if kind == EventKind.ERROR:
+            self._had_trouble = True
         safe_msg = redact_secrets(message, self.config.all_secrets())
         if self.on_event:
             self.on_event(
@@ -656,18 +671,27 @@ class AetherAgent:
         step: int,
         latency_ms: int,
         live: bool = False,
+        stream: Optional[PlanStream] = None,
     ) -> tuple[Optional[str], bool]:
         """Validate & execute a plan's actions. Returns (terminal_result, had_ui_effect).
 
         `live` means time has passed since `ui_snap` was taken, so targets are re-checked
-        before the first action too.
+        before the first action too. With `stream`, `plan` is still being written.
         """
-        if plan.thought:
-            self.emit(EventKind.THOUGHT, plan.thought, step=step, latency_ms=latency_ms)
-        if plan.spoken_reply:
-            self.emit(EventKind.SPOKEN, plan.spoken_reply, step=step, latency_ms=latency_ms)
-            self.speaker.speak(plan.spoken_reply)
+        announced: set[EventKind] = set()
 
+        def announce() -> None:
+            for kind, text in (
+                (EventKind.THOUGHT, plan.thought),
+                (EventKind.SPOKEN, plan.spoken_reply),
+            ):
+                if text and kind not in announced:
+                    announced.add(kind)
+                    self.emit(kind, text, step=step, latency_ms=latency_ms)
+                    if kind == EventKind.SPOKEN:
+                        self.speaker.speak(text)
+
+        announce()
         if not plan.actions:
             summary = plan.spoken_reply or "No further actions."
             self.emit(EventKind.DONE, summary, step=step, state=AgentState.IDLE)
@@ -678,14 +702,16 @@ class AetherAgent:
         performed_ui_mutation = False
         current_ui = ui_snap  # newest known screen; `ui_snap` is what the model planned on
         stale = live
+        watched = live  # whether changes since the model looked have been checked
 
-        for action in plan.actions:
+        async for action in self._plan_actions(plan, stream):
             if not self._resume_event.is_set():  # paused while planning or between actions
                 await self._resume_event.wait()
                 stale = True
-            if self.interrupted:
+            if self.interrupted or action is None:
                 step_summaries.append("Remaining actions skipped: interrupted by the user")
                 break
+            announce()
 
             # Pre-validate element existence on semantic Accessibility actions
             if isinstance(action, (ClickElementAction, TypeElementAction)):
@@ -713,11 +739,12 @@ class AetherAgent:
 
             # An earlier action may have opened something over this target: never click blindly
             target = self._pointer_target(action, ui_snap)
+            if target is not None and not (stale or watched):
+                stale = await self._changed_around(target, frame)
+                watched = True
             if target is not None and stale and self.config.enable_accessibility_tree:
                 if performed_ui_mutation:
-                    await self.unless_interrupted(
-                        asyncio.sleep(self.config.speed_profile()["post_delay"])
-                    )
+                    await self.settle()
                 newest = await self._capture_ax(frame)
                 by_id = isinstance(action, (ClickElementAction, TypeElementAction))
                 if (
@@ -811,6 +838,7 @@ class AetherAgent:
                     continue  # a new instruction replaces the action, even if it was approved
                 if not allowed:
                     last_observation = f"User declined action: {verdict.reason}"
+                    self._had_trouble = True
                     step_summaries.append(last_observation)
                     continue
                 # Reaching for the Allow button moved the mouse; that is not a takeover
@@ -854,28 +882,38 @@ class AetherAgent:
             ):
                 try:
                     if isinstance(action, BrowserNavigateAction):
-                        msg = await self.browser_bridge.navigate(
-                            action.url, launch_if_needed=action.launch_if_needed
+                        msg = await self._in_browser(
+                            self.browser_bridge.navigate(
+                                action.url, launch_if_needed=action.launch_if_needed
+                            )
                         )
                         # Check later actions in this plan against the new page's real labels
                         dom_snap = await self.browser_bridge.capture_dom_snapshot()
                         performed_ui_mutation = True
                     elif isinstance(action, BrowserClickAction):
-                        msg = await self.browser_bridge.click_dom(
-                            dom_id=action.dom_id, selector=action.selector
+                        msg = await self._in_browser(
+                            self.browser_bridge.click_dom(
+                                dom_id=action.dom_id, selector=action.selector
+                            )
                         )
+                        self._page_may_load = True
                         performed_ui_mutation = True
                     elif isinstance(action, BrowserTypeAction):
-                        msg = await self.browser_bridge.type_dom(
-                            text=action.text,
-                            dom_id=action.dom_id,
-                            selector=action.selector,
-                            clear_before=action.clear_before,
-                            press_enter=action.press_enter,
+                        msg = await self._in_browser(
+                            self.browser_bridge.type_dom(
+                                text=action.text,
+                                dom_id=action.dom_id,
+                                selector=action.selector,
+                                clear_before=action.clear_before,
+                                press_enter=action.press_enter,
+                            )
                         )
+                        self._page_may_load = action.press_enter
                         performed_ui_mutation = True
                     else:
-                        page_text = await self.browser_bridge.read_page_text(action.max_chars)
+                        page_text = await self._in_browser(
+                            self.browser_bridge.read_page_text(action.max_chars)
+                        )
                         last_observation = page_text[:1500]
                         msg = f"Read {len(page_text)} chars from active browser tab"
 
@@ -883,6 +921,8 @@ class AetherAgent:
                     self.audit.log("browser_action_executed", step=step, action_type=action.type.value, message=msg)
                     self.emit(EventKind.ACTION, msg, step=step)
                 except BrowserBridgeError as exc:
+                    if self.interrupted:
+                        continue
                     last_observation = f"Browser CDP error: {exc}"
                     step_summaries.append(last_observation)
                     self.emit(EventKind.ERROR, str(exc), step=step)
@@ -901,8 +941,8 @@ class AetherAgent:
                     concrete = ClickAction(x=ui_el.x, y=ui_el.y, label=lbl)
 
                 try:
-                    outcome = await asyncio.to_thread(
-                        self.executor.execute, concrete, frame.monitor
+                    outcome = await self._acting(
+                        asyncio.to_thread(self.executor.execute, concrete, frame.monitor)
                     )
                 except UserTakeoverError as exc:
                     self.typed.doubt(self._attempt, *self._keys_go_to)
@@ -931,14 +971,16 @@ class AetherAgent:
                         frame.monitor,
                     )
                     if outcome.ok:
-                        outcome = await asyncio.to_thread(
-                            self.executor.execute,
-                            TypeAction(
-                                text=action.text,
-                                press_enter=action.press_enter,
-                                clear_before=action.clear_before,
-                            ),
-                            frame.monitor,
+                        outcome = await self._acting(
+                            asyncio.to_thread(
+                                self.executor.execute,
+                                TypeAction(
+                                    text=action.text,
+                                    press_enter=action.press_enter,
+                                    clear_before=action.clear_before,
+                                ),
+                                frame.monitor,
+                            )
                         )
                 except UserTakeoverError as exc:
                     self.typed.doubt(self._attempt, *self._keys_go_to)
@@ -984,7 +1026,7 @@ class AetherAgent:
                     if outcome is None:
                         continue
                 else:
-                    outcome = await running
+                    outcome = await self._acting(running)
             except UserTakeoverError as exc:
                 self.typed.doubt(self._attempt, *self._keys_go_to)
                 self.pause(str(exc))
@@ -1027,9 +1069,112 @@ class AetherAgent:
             if outcome.finished:
                 self.emit(EventKind.DONE, outcome.message, step=step, state=AgentState.IDLE)
                 return outcome.message, performed_ui_mutation
+        else:
+            if stream is not None and stream.error is not None:
+                last_observation = f"The rest of the plan could not be read: {str(stream.error)[:300]}"
+                step_summaries.append(last_observation)
+                self.emit(EventKind.ERROR, last_observation, step=step)
 
+        announce()
         self._record_step(step, plan, step_summaries, last_observation, latency_ms)
         return None, performed_ui_mutation
+
+    async def _plan_actions(
+        self, plan: AgentPlan, stream: Optional[PlanStream]
+    ) -> AsyncIterator[Optional[PilotAction]]:
+        """Yield each action, waiting for those still being written; None means interrupted."""
+        index = 0
+        while True:
+            if stream is not None:
+                with self._timed("model"):
+                    more = await self.unless_interrupted(stream.has(index))
+                if more is None:
+                    yield None
+                    return
+            if index >= len(plan.actions):
+                return
+            action = plan.actions[index]
+            index += 1
+            if stream is not None and isinstance(action, (DoneAction, AskUserAction)):
+                await self.unless_interrupted(stream.finished())  # may still say something
+            yield action
+
+    # --- Watching the screen ------------------------------------------------
+
+    @contextmanager
+    def _timed(self, part: str) -> Iterator[None]:
+        """Add up where a task spends its time, so slowness can be explained."""
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.timings[part] = self.timings.get(part, 0.0) + time.monotonic() - started
+
+    async def peek(self) -> Optional[Glance]:
+        """Take a quick look at the screen; None where only full screenshots are possible."""
+        peek = getattr(self.screen, "peek", None)
+        if peek is None:
+            return None
+        try:
+            return await asyncio.to_thread(peek)
+        except Exception:  # no usable screen; the next real capture reports why
+            return None
+
+    async def _acting(self, action: Awaitable[_T]) -> _T:
+        """Perform an action, remembering what the screen looked like just before it."""
+        look = asyncio.create_task(self.peek())
+        try:
+            return await action
+        finally:
+            self._screen_before = await look
+
+    async def _in_browser(self, action: Awaitable[str]) -> str:
+        """Use the page. Stop and new instructions do not wait for one that loads slowly."""
+        done = await self.unless_interrupted(self._acting(action))
+        if done is None:
+            raise BrowserBridgeError("Interrupted by the user.")
+        return done
+
+    async def _changed_around(self, target: tuple[int, int], frame: ScreenFrame) -> bool:
+        """Did anything near this point change while the model was thinking?"""
+        now = await self.peek() if frame.glance is not None else None
+        return now is not None and now.differs_from(frame.glance, around=target)
+
+    async def settle(self) -> None:
+        """Wait until the screen has reacted to the last action and come to rest.
+
+        Looking too early shows the model a half-loaded screen, which costs a whole extra step.
+        """
+        with self._timed("screen"):
+            await self._settle()
+            if self._page_may_load and not self.interrupted:
+                await self.unless_interrupted(self.browser_bridge.wait_until_loaded())
+            self._page_may_load = False
+
+    async def _settle(self) -> None:
+        pace = self.config.speed_profile()
+        before, self._screen_before = self._screen_before, None
+        started = still_since = time.monotonic()
+        moved = False
+        # Something that never stops, such as a video, is not worth waiting for every time
+        limit = pace["post_delay"] if self._always_moving else self.MAX_SETTLE_SECONDS
+        while not self.interrupted:
+            now = await self.peek()
+            if now is None:
+                left = pace["post_delay"] - (time.monotonic() - started)
+                await self.unless_interrupted(asyncio.sleep(max(0.0, left)))
+                return
+            if before is not None and now.differs_from(before):
+                moved = True
+                still_since = time.monotonic()
+            before = now
+            if time.monotonic() - still_since >= (pace["quiet"] if moved else pace["post_delay"]):
+                self._always_moving = False
+                return
+            if time.monotonic() - started >= limit:
+                self._always_moving = True
+                return
+            await self.unless_interrupted(asyncio.sleep(0.03))
 
     def _report_failure(
         self, outcome: ExecutionOutcome, step: int, summaries: list[str]
@@ -1059,6 +1204,19 @@ class AetherAgent:
             )
         )
 
+    def _can_think_briefly(self, step: int, smooth: bool) -> bool:
+        """Thinking takes most of the time, so spend it where it matters."""
+        if self.config.action_speed == ActionSpeed.BALANCED:
+            return step > 1 and smooth
+        return self.config.action_speed == ActionSpeed.FAST
+
+    def _ask_model(self, **request: Any) -> PlanStream:
+        stream_plan = getattr(self.provider, "stream_plan", None)
+        return stream_plan(**request) if stream_plan else stream_of(self.provider, **request)
+
+    def _rounded_timings(self) -> dict[str, float]:
+        return {part: round(seconds, 2) for part, seconds in self.timings.items()}
+
     async def run(self, goal: str) -> str:
         """Run the observe-ground-plan-act loop until done, stopped, or max steps reached."""
         goal = self._current_goal = await self._begin_run(goal)
@@ -1077,6 +1235,7 @@ class AetherAgent:
         final_summary = "Stopped before completion."
         prev_mutated = False
         invalid_plans = 0
+        stream: Optional[PlanStream] = None
         steering: list[str] = []  # kept for the whole task, so later steps still honour it
 
         try:
@@ -1088,29 +1247,40 @@ class AetherAgent:
                     break
 
                 self._interrupt_event.clear()
-                steering = (steering + self.take_steering())[-10:]
+                new_notes = self.take_steering()
+                steering = (steering + new_notes)[-10:]
 
                 # 1. Observe screen + gather Accessibility Tree, Browser CDP DOM, & Local OCR
-                frame = await asyncio.to_thread(self.screen.capture)
-                ui_snap, dom_snap, grounding_context = await self.collect_semantic_grounding(frame)
+                with self._timed("looking"):
+                    frame = await asyncio.to_thread(self.screen.capture)
+                    ui_snap, dom_snap, grounding_context = await self.collect_semantic_grounding(
+                        frame
+                    )
                 screen_unchanged = prev_mutated and (not frame.changed_from_previous)
+                smooth = not (new_notes or screen_unchanged or self._had_trouble)
+                self._had_trouble = False
 
                 # 2. Plan next actions via configured multimodal provider
                 t0 = time.monotonic()
                 try:
-                    plan = await self.unless_interrupted(
-                        self.provider.plan_step(
-                            goal=goal,
-                            frame=frame,
-                            history=self.history,
-                            steering_notes=steering,
-                            custom_instructions=self.config.custom_instructions,
-                            allow_shell=self.config.allow_shell_tool,
-                            mcp_tools_doc=mcp_tools_doc,
-                            ocr_context=grounding_context,
-                            screen_unchanged=screen_unchanged,
-                        )
+                    if stream is not None:
+                        await stream.aclose()
+                    self.provider.fast = self._can_think_briefly(step, smooth)
+                    stream = self._ask_model(
+                        goal=goal,
+                        frame=frame,
+                        history=self.history,
+                        steering_notes=steering,
+                        custom_instructions=self.config.custom_instructions,
+                        allow_shell=self.config.allow_shell_tool,
+                        mcp_tools_doc=mcp_tools_doc,
+                        ocr_context=grounding_context,
+                        screen_unchanged=screen_unchanged,
                     )
+                    with self._timed("model"):
+                        has_action = await self.unless_interrupted(stream.has(0))
+                    if has_action is False and stream.error is not None:
+                        raise stream.error
                 except ValueError as exc:  # malformed JSON or an invalid action from the model
                     invalid_plans += 1
                     if invalid_plans >= 3:
@@ -1122,7 +1292,7 @@ class AetherAgent:
                     )
                     prev_mutated = False
                     continue
-                if plan is None or self.interrupted:
+                if has_action is None or self.interrupted:
                     prev_mutated = False
                     continue  # plan again at once with the new instruction, or stop
                 invalid_plans = 0
@@ -1130,7 +1300,7 @@ class AetherAgent:
 
                 # 3. Validate safety (with ground-truth OS/DOM labels), log audit, and execute
                 terminal_result, prev_mutated = await self.execute_plan(
-                    plan, frame, ui_snap, dom_snap, step, latency_ms
+                    stream.plan, frame, ui_snap, dom_snap, step, latency_ms, stream=stream
                 )
                 if terminal_result is not None:
                     final_summary = terminal_result
@@ -1139,8 +1309,8 @@ class AetherAgent:
                 if self._stop_event.is_set():
                     break
 
-                post_delay = self.config.speed_profile()["post_delay"]
-                await self.unless_interrupted(asyncio.sleep(post_delay))
+                if prev_mutated or any(isinstance(a, CallMCPAction) for a in stream.plan.actions):
+                    await self.settle()
             else:
                 final_summary = f"Reached max steps ({self.config.max_steps_per_task})."
                 self.emit(EventKind.DONE, final_summary, state=AgentState.IDLE)
@@ -1151,7 +1321,9 @@ class AetherAgent:
             self.emit(EventKind.ERROR, str(exc), state=AgentState.IDLE)
             raise
         finally:
-            self.audit.log("session_end", summary=final_summary)
+            if stream is not None:
+                await stream.aclose()
+            self.audit.log("session_end", summary=final_summary, seconds=self._rounded_timings())
             if self.state != AgentState.WAITING_USER:
                 self.state = AgentState.IDLE
 

@@ -45,6 +45,8 @@ HIDDEN_IMPORTS: list[str] = [
     "PIL",
     "pydantic",
     "sounddevice",
+    "livekit.rtc.apm",
+    "livekit.rtc.resources",
 ]
 
 
@@ -92,6 +94,7 @@ def build_pyinstaller_args(
         args.extend(["--collect-submodules", pkg])
     for mod in HIDDEN_IMPORTS:
         args.extend(["--hidden-import", mod])
+    args.extend(["--collect-data", "livekit.rtc", "--collect-binaries", "livekit.rtc"])
     for mod in EXCLUDED_MODULES:
         args.extend(["--exclude-module", mod])
 

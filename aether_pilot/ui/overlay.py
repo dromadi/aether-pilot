@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 from aether_pilot.actions import AnnotateAction
-from aether_pilot.screen import MonitorBounds
+from aether_pilot.screen import Area, MonitorBounds
 
 
 @dataclass
@@ -53,6 +53,20 @@ class _ScreenAnnotation:
     color: str
 
 
+def exclude_from_capture(window: QWidget) -> bool:
+    """Leave a window out of screenshots, so the model sees what is under it.
+
+    Returns False where the system cannot do that (only Windows 10 2004 and newer can).
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.SetWindowDisplayAffinity.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    return bool(user32.SetWindowDisplayAffinity(int(window.winId()), 0x11))
+
+
 class ScreenOverlay(QWidget):
     """Frameless, always-on-top, click-through transparent desktop overlay."""
 
@@ -72,6 +86,8 @@ class ScreenOverlay(QWidget):
         self._drag_trails: list[_DragTrail] = []
         self._annotations: list[_ScreenAnnotation] = []
         self._pending_target: tuple[int, int, str] | None = None
+        self.active_marks: tuple[Area, ...] = ()  # read by the agent's thread
+        self._captured = not exclude_from_capture(self)
 
         self.sync_screen_geometry()
         screen = QApplication.primaryScreen()
@@ -114,12 +130,21 @@ class ScreenOverlay(QWidget):
                 return scale, geo.left(), geo.top()
         return 1.0, 0, 0
 
+    def _mark(self, *points: tuple[int, int]) -> None:
+        """Remember where moving marks are drawn, unless screenshots leave them out anyway."""
+        if self._captured:
+            xs, ys = [p[0] for p in points], [p[1] for p in points]
+            area = (min(xs) - 100, min(ys) - 100, max(xs) + 400, max(ys) + 100)
+            self.active_marks = (*self.active_marks, area)
+
     def add_click_ripple(self, x: int, y: int, label: str = "") -> None:
+        self._mark((x, y))
         x, y = self._to_local(x, y)
         self._ripples.append(_ClickRipple(x=x, y=y, label=label, created_at=time.monotonic()))
         self.update()
 
     def add_drag_trail(self, sx: int, sy: int, ex: int, ey: int, label: str = "") -> None:
+        self._mark((sx, sy), (ex, ey))
         sx, sy = self._to_local(sx, sy)
         ex, ey = self._to_local(ex, ey)
         self._drag_trails.append(
@@ -165,6 +190,8 @@ class ScreenOverlay(QWidget):
         now = time.monotonic()
         self._ripples = [r for r in self._ripples if (now - r.created_at) < r.duration]
         self._drag_trails = [t for t in self._drag_trails if (now - t.created_at) < t.duration]
+        if not self._ripples and not self._drag_trails:
+            self.active_marks = ()
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002

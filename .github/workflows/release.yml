@@ -63,7 +63,18 @@ jobs:
       - name: Install package and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          pip install . pyinstaller
+          pip install . pyinstaller pytest pytest-asyncio
+
+      - name: Test on the system that the app is built for
+        run: pytest -q
+
+      - name: Use a real browser, mouse and keyboard from source
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then screen="xvfb-run -a"; fi
+          ${screen:-} python benchmarks/measure_speed.py --repeat 2
+          ${screen:-} python benchmarks/measure_speed.py --repeat 2 --mouse
 
       - name: Build Windows/macOS installer bundle
         if: runner.os != 'Linux'
@@ -82,12 +93,13 @@ jobs:
             # The Mic and Live buttons need the bundled PortAudio library
             pyi-archive_viewer -l "${{ matrix.asset_path }}" | grep -i portaudio
           fi
-          if [[ "${RUNNER_OS}" == "Linux" ]]; then
-            APPIMAGE_EXTRACT_AND_RUN=1 "./${{ matrix.asset_path }}" --version
-            APPIMAGE_EXTRACT_AND_RUN=1 "./${{ matrix.asset_path }}" --doctor
+          if [[ "${RUNNER_OS}" != "macOS" ]]; then
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            "./${{ matrix.asset_path }}" --doctor | tee doctor.txt
+            grep -F "[OK]   Echo Cancellation" doctor.txt
           fi
 
-      - name: Talk to the built app as an MCP client
+      - name: Let the built app use the browser, mouse and keyboard as an MCP client
         if: runner.os != 'macOS'
         shell: bash
         env:

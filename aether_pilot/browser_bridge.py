@@ -117,6 +117,9 @@ def validate_browser_url(url: str) -> str:
     return raw
 
 
+_PORT_NOTE = "aether-pilot-port"  # in the browser profile: the port it was opened with
+
+
 def find_chromium_binary() -> Optional[str]:
     """Locate an installed Chrome, Edge, Brave, or Chromium executable."""
     for name in (
@@ -270,10 +273,34 @@ class BrowserCDPBridge:
                     return str(target["webSocketDebuggerUrl"])
         return None
 
+    @staticmethod
+    def _profile_dir() -> Path:
+        return Path.home() / ".aether-pilot" / "browser-profile"
+
+    async def _find_open_browser(self) -> Optional[str]:
+        """Return the page of a browser that Aether Pilot opened, also on another port.
+
+        A profile can be open only once: a second launch would hand its page to the first
+        browser and end, and `self.port` would never answer.
+        """
+        ws_url = await self.probe_active_page_ws(timeout=0.5)
+        if ws_url:
+            return ws_url
+        try:
+            noted = int((self._profile_dir() / _PORT_NOTE).read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            return None
+        configured, self.port = self.port, noted
+        if noted != configured:
+            ws_url = await self.probe_active_page_ws(timeout=0.5)
+        if not ws_url:
+            self.port = configured
+        return ws_url
+
     async def launch_browser(self, start_url: str = "about:blank") -> str:
         """Launch a local Chromium browser with CDP enabled on `self.port`."""
         safe_url = validate_browser_url(start_url)
-        existing_ws = await self.probe_active_page_ws(timeout=0.4)
+        existing_ws = await self._find_open_browser()
         if existing_ws:
             return existing_ws
 
@@ -283,7 +310,7 @@ class BrowserCDPBridge:
                 "No Chromium browser (Chrome, Edge, Brave, or Chromium) found on this machine."
             )
 
-        profile_dir = Path.home() / ".aether-pilot" / "browser-profile"
+        profile_dir = self._profile_dir()
         profile_dir.mkdir(parents=True, exist_ok=True)
         enforce_private_permissions(profile_dir, is_dir=True)
 
@@ -305,12 +332,22 @@ class BrowserCDPBridge:
 
         # A first start with a new profile can take over 10 seconds on a slow machine
         deadline = time.monotonic() + self.LAUNCH_TIMEOUT
+        handed_over = False
         while time.monotonic() < deadline:
             await asyncio.sleep(0.3)
             ws_url = await self.probe_active_page_ws(timeout=0.5)
             if ws_url:
+                (profile_dir / _PORT_NOTE).write_text(str(self.port), encoding="ascii")
                 return ws_url
+            if not handed_over and self._proc.poll() == 0:
+                handed_over = True
+                deadline = min(deadline, time.monotonic() + 8)
 
+        if handed_over:
+            raise BrowserBridgeError(
+                "Aether Pilot's browser window is already open, but cannot be controlled. "
+                "Close that window, then try again."
+            )
         raise BrowserBridgeError(
             f"Launched {Path(binary).name}, but CDP port {self.port} did not respond within "
             f"{self.LAUNCH_TIMEOUT:.0f}s."
@@ -381,18 +418,34 @@ class BrowserCDPBridge:
 
     async def navigate(self, url: str, launch_if_needed: bool = True) -> str:
         safe_url = validate_browser_url(url)
-        ws_url = await self.probe_active_page_ws(timeout=0.5)
+        ws_url = await self._find_open_browser()
         if not ws_url:
             if not launch_if_needed:
                 raise BrowserBridgeError(f"No CDP browser running on port {self.port}.")
             await self.launch_browser(start_url=safe_url)
+            await self.wait_until_loaded()
             return f"Launched browser and navigated to {safe_url}"
 
         res = await self._cdp_call(ws_url, "Page.navigate", {"url": safe_url})
         if isinstance(res, dict) and res.get("errorText"):
             raise BrowserBridgeError(f"Could not open {safe_url}: {res['errorText']}")
-        await asyncio.sleep(0.8)
+        await self.wait_until_loaded()
         return f"Navigated browser to {safe_url}"
+
+    async def wait_until_loaded(self, timeout: float = 5.0) -> None:
+        """Wait for the page to load, but not for slow images once it can be used."""
+        started = time.monotonic()
+        while (elapsed := time.monotonic() - started) < timeout:
+            ws_url = await self.probe_active_page_ws(timeout=0.5)
+            if not ws_url:
+                return
+            try:
+                state = await self._eval_js("document.readyState", ws_url=ws_url)
+            except BrowserBridgeError:
+                state = "loading"  # between two pages
+            if state == "complete" or (state == "interactive" and elapsed >= 0.8):
+                return
+            await asyncio.sleep(0.05)
 
     async def describe_selector(self, selector: str) -> str:
         """Return the real names of the node a CSS selector matches, one per line."""
