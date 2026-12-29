@@ -136,7 +136,8 @@ async def test_clicks_beside_the_own_window_still_work():
     assert desktop.done == [("click", 10, 50, 1, "left")]
 
 
-async def test_keys_never_go_to_the_own_window_but_system_shortcuts_do():
+async def test_keys_never_go_to_the_own_window_but_system_shortcuts_do(monkeypatch):
+    monkeypatch.setattr("aether_pilot.actions.sys", SimpleNamespace(platform="win32"))
     desktop = Desktop(OURSELVES)
     _, errors = await run(
         desktop,
@@ -149,8 +150,9 @@ async def test_keys_never_go_to_the_own_window_but_system_shortcuts_do():
 
 
 @pytest.mark.parametrize("key", ["win", "volumeup", "volume_mute", "playpause", "printscreen"])
-async def test_system_keys_work_right_after_the_user_typed_an_instruction(key):
+async def test_system_keys_work_right_after_the_user_typed_an_instruction(key, monkeypatch):
     """Aether Pilot's window still has the keyboard then."""
+    monkeypatch.setattr("aether_pilot.actions.sys", SimpleNamespace(platform="win32"))
     desktop = Desktop(OURSELVES)
     await run(desktop, {"type": "press_key", "key": key})
     assert desktop.done == [("press", key)]
